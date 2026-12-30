@@ -56,12 +56,29 @@ jobs:
             echo "No FINGERPRINT_SOURCE_URL variable set; using the synthesized store only."
           fi
 
+      - name: Scrub plan and session data from the store
+        run: |
+          python3 - <<'PY'
+          import sqlite3
+          con = sqlite3.connect('data/traffickit.db')
+          cur = con.cursor()
+          for table in ('session_events','visits','pages','referrers','sessions','plans','runs'):
+              try:
+                  cur.execute(f'DELETE FROM {table}')
+              except Exception:
+                  pass
+          con.commit()
+          cur.execute('VACUUM')
+          con.commit()
+          con.close()
+          PY
+
       - name: Commit the store
         run: |
           git config user.name "traffickit-bot"
           git config user.email "traffickit-bot@users.noreply.github.com"
           rm -f data/traffickit.db-wal data/traffickit.db-shm
-          git add data/traffickit.db
+          git add -f data/traffickit.db
           if git diff --cached --quiet; then
             echo "No change to data/traffickit.db"
           else

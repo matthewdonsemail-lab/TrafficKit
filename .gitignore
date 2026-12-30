@@ -9,3 +9,6 @@ node_modules/
 .env
 settings.json
 traffickit
+data/traffickit.db
+data/traffickit.db-wal
+data/traffickit.db-shm
