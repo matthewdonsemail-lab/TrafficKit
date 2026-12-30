@@ -13,6 +13,14 @@ packages; `vendors/curl_cffi` and `vendors/browserforge` are reference clones wh
 targets and header rules the Blood code mirrors. State lives in the SQLite file
 `data/traffickit.db`, read and written through `sql.Row` Blood structs (`src/store`).
 
+## Current status
+
+- Blood-only monorepo on Blood 0.0.26; `blood test --engine vm` passes 50 of 52 tests (2 need native host effects).
+- Fingerprint store, plan builder, live HTTP/2 crawl, session and cookie storage, and PDD plans are in place.
+- Open items: HPACK wire proof (issue #1), proxy CONNECT support (blocked on Blood), and a public ClientHello hook.
+- Target-site references and live-run data were removed; `data/traffickit.db` is now ignored and the workflow commits only fingerprint data.
+- History was rewritten to remove the old database and target-site data. To publish, re-add the remote and force-push.
+
 ## Architecture
 
 The diagrams live in `docs/diagrams/*.mmd`. GitHub does not import `.mmd` files directly, so the
