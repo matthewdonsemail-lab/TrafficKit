@@ -12,7 +12,7 @@ Status: ready to prove
 - **Entrypoints:**
   - `h2_get` → `h2_get`: Opens an HTTP/2 + TLS connection to `url`, sends one GET with profile headers and optional `cookie`, reads one response, decodes `gzip`, `br` or `zstd`, and returns `LiveResponse`.
 
-[Module](__plan__.md) · [Research](../../../research/src/http/live_get.md) · [Source](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/http/live.blood)
+[Module](__plan__.md) · [Research](../../../research/src/http/live_get.md) · [Source](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/http/live.blood)
 
 ```mermaid
 flowchart LR
@@ -36,7 +36,7 @@ The call is GET-only and same-origin per connection. It returns transport or pro
 
 # Entrypoints
 
-## 1. `h2_get` → [`h2_get`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/http/live.blood#L41-L130)
+## 1. `h2_get` → [`h2_get`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/http/live.blood#L41-L130)
 
 - **Description:** Opens an HTTP/2 + TLS connection to `url`, sends one GET with profile headers and optional `cookie`, reads one response, decodes `gzip`, `br` or `zstd`, and returns `LiveResponse`.
 
@@ -151,6 +151,6 @@ A description of the code's behaviour in a modelling language, checked in place 
 ## Trusted Computing Base
 
 **Blood HTTP/2 and TLS stack** *(assumed)*:
-Blood `http.H2Socket`, `pkg/tls` and trust roots perform the handshake, certificate check and HTTP/2 framing. → [`live.blood:41-130`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/http/live.blood#L41-L130)
+Blood `http.H2Socket`, `pkg/tls` and trust roots perform the handshake, certificate check and HTTP/2 framing. → [`live.blood:41-130`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/http/live.blood#L41-L130)
 
 </details>

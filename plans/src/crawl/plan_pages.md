@@ -12,7 +12,7 @@ Status: ready to prove
 - **Entrypoints:**
   - `robots_allows(robots, path)` → `robots_allows`: Returns true when the User-agent star group of a robots.txt allows a GET of the given path.
 
-[Module](__plan__.md) · [Research](../../../research/src/crawl/plan_pages.md) · [Source](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/crawl/crawl.blood)
+[Module](__plan__.md) · [Research](../../../research/src/crawl/plan_pages.md) · [Source](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/crawl/crawl.blood)
 
 ```mermaid
 flowchart LR
@@ -40,7 +40,7 @@ This entrypoint checks one path against the parsed robots rules. The caller (`do
 
 # Entrypoints
 
-## 1. `robots_allows(robots, path)` → [`robots_allows`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/crawl/crawl.blood#L210-L243)
+## 1. `robots_allows(robots, path)` → [`robots_allows`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/crawl/crawl.blood#L210-L243)
 
 - **Description:** Returns true when the User-agent star group of a robots.txt allows a GET of the given path.
 
@@ -138,6 +138,6 @@ A description of the code's behaviour in a modelling language, checked in place 
 ## Trusted Computing Base
 
 **Robots input from the target** *(assumed)*:
-The parser trusts the text fetched from the target's `robots.txt`; an empty or missing file allows all paths. → [`crawl.blood:210-243`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/crawl/crawl.blood#L210-L243)
+The parser trusts the text fetched from the target's `robots.txt`; an empty or missing file allows all paths. → [`crawl.blood:210-243`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/crawl/crawl.blood#L210-L243)
 
 </details>

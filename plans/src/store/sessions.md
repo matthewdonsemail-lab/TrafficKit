@@ -12,7 +12,7 @@ Status: ready to prove
 - **Entrypoints:**
   - `mark_visit(plan_id, n, state, http_status, note, http_version, transport, proxy_label, ip_geo)` → `mark_visit`: Updates one planned visit with its final state, HTTP status, transport fields and note.
 
-[Module](__plan__.md) · [Research](../../../research/src/store/sessions.md) · [Source](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/store/store.blood)
+[Module](__plan__.md) · [Research](../../../research/src/store/sessions.md) · [Source](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/store/store.blood)
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,7 @@ flowchart LR
 
 # Entrypoints
 
-## 1. `mark_visit(plan_id, n, state, http_status, note, http_version, transport, proxy_label, ip_geo)` → [`mark_visit`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/store/store.blood#L422-L427)
+## 1. `mark_visit(plan_id, n, state, http_status, note, http_version, transport, proxy_label, ip_geo)` → [`mark_visit`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/store/store.blood#L422-L427)
 
 - **Description:** Updates one planned visit with its final state, HTTP status, transport fields and note.
 
@@ -117,6 +117,6 @@ A description of the code's behaviour in a modelling language, checked in place 
 ## Trusted Computing Base
 
 **SQLite driver** *(assumed)*:
-Blood `sql` and `sql.sqlite` execute the SQL and report row errors. → [`store.blood:422-427`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/store/store.blood#L422-L427)
+Blood `sql` and `sql.sqlite` execute the SQL and report row errors. → [`store.blood:422-427`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/store/store.blood#L422-L427)
 
 </details>

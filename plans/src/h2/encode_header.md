@@ -12,7 +12,7 @@ Status: ready to prove
 - **Entrypoints:**
   - `encode_header` → `encode_header`: Encodes one HPACK header into bytes with the policy's representation choices and updates the dynamic table when the representation is incremental indexing.
 
-[Module](__plan__.md) · [Research](../../../research/src/h2/encode_header.md) · [Proof strategy](../../../research/src/h2/encode_header.md#proof-strategy) · [Source](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/h2/hpack.blood)
+[Module](__plan__.md) · [Research](../../../research/src/h2/encode_header.md) · [Proof strategy](../../../research/src/h2/encode_header.md#proof-strategy) · [Source](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/h2/hpack.blood)
 
 ```mermaid
 flowchart LR
@@ -33,7 +33,7 @@ The operation encodes one header for an `HpackEncoder` whose `HpackPolicy` comes
 
 # Entrypoints
 
-## 1. `encode_header` → [`encode_header`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/h2/hpack.blood#L267-L330)
+## 1. `encode_header` → [`encode_header`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/h2/hpack.blood#L267-L330)
 
 - **Description:** Encodes one HPACK header into bytes with the policy's representation choices and updates the dynamic table when the representation is incremental indexing.
 
@@ -61,7 +61,7 @@ flowchart LR
 
 **Formal spec**
 
-[`HpackPath.lean`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/h2/HpackPath.model/HpackPath.lean#L41-L73)
+[`HpackPath.lean`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/h2/HpackPath.model/HpackPath.lean#L41-L73)
 
 ```lean
 -- proposed
@@ -114,7 +114,7 @@ flowchart LR
 
 **Formal spec**
 
-[`HpackPath.lean`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/h2/HpackPath.model/HpackPath.lean#L75-L92)
+[`HpackPath.lean`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/h2/HpackPath.model/HpackPath.lean#L75-L92)
 
 ```lean
 -- proposed
@@ -155,7 +155,7 @@ flowchart TD
 
 **Formal spec**
 
-[`HpackPath.lean`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/h2/HpackPath.model/HpackPath.lean#L94-L104)
+[`HpackPath.lean`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/h2/HpackPath.model/HpackPath.lean#L94-L104)
 
 ```lean
 -- proposed
@@ -232,10 +232,10 @@ A description of the code's behaviour in a modelling language, checked in place 
 
 **Blood encoder branch** *(assumed)*:
 The Lean model proves the rule, not the Blood body. Byte-level tests in `src/h2/hpack.blood` tie the model cases to the emitted bytes; no tool proves the Blood body in place.
-→ [`hpack.blood:267-330`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/h2/hpack.blood#L267-L330)
+→ [`hpack.blood:267-330`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/h2/hpack.blood#L267-L330)
 
 **Huffman, static and dynamic tables** *(assumed)*:
 RFC 7541 tables and dynamic table behaviour rest on Blood tests and the RFC vectors, not on the Lean model.
-→ [`hpack.blood:1-266`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/h2/hpack.blood#L1-L266)
+→ [`hpack.blood:1-266`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/0b95d0bbef38ecfd6b4e87f788bc375526a59366/src/h2/hpack.blood#L1-L266)
 
 </details>
