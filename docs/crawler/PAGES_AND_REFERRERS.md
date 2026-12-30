@@ -29,10 +29,11 @@ Google search page (or none, for privacy modes). TrafficKit's plan gives each vi
   domain chosen from the fingerprint's country (`google.co.uk` for GB, `google.de` for DE, ...)
 - `query`: words from the page path plus a modifier (or the keyword bank when the path has no
   words), percent-encoded with `+` for spaces
-- `landing`: the page URL with `utm_source=google&utm_medium=organic&utm_campaign=organic`
-  added (or appended with `&` when a query already exists)
+- `landing`: the page URL as ranked, with its own query string intact. Fixed in issue 4: an
+  earlier version added `utm_source=google&utm_medium=organic&utm_campaign=organic`; real
+  Google organic results do not append `utm_*` tags, so the landing now equals `page`.
 - `source`: `"google"`
 
 `http.browser.browser_headers` sends `referer` and flips `sec-fetch-site` to `cross-site` when
-a referrer is present (`none` when empty). Marking a landing URL is metadata; it does not make a
-visit a real Google visit. See `DOCS/safety/RULES.md`.
+a referrer is present (`none` when empty). `browser_headers_follow` sends `same-origin` for the
+next page inside one visit. See `DOCS/safety/RULES.md`.

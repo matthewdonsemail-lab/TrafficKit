@@ -100,12 +100,11 @@ pub fn search_url(country: str, query: str, seed: u64) -> str {
     "https://${domain}/search?q=${enc}&sourceid=chrome&ie=UTF-8"
 }
 
-/// The target page with Google organic markers added (kept if they are already there).
+/// Google organic searches do not append `utm_*` tags to the clicked URL. The landing is the
+/// page URL as ranked, with its own query string intact; only the Referer says Google.
 pub fn organic_landing(page: str, seed: u64) -> str {
     let _ = seed
-    if page.contains("utm_source=") { return page.clone() }
-    let sep = if page.contains("?") { "&" } else { "?" }
-    "${page}${sep}${traffickit.referrer.UTM}"
+    page.clone()
 }
 
 /// The Referer header value for a visit that came from Google search.
@@ -126,9 +125,9 @@ test "referrer and landing carry Google markers" {
     let ref = traffickit.referrer.referer_for("GB", "pricing guide", 1)
     assert ref.starts_with("https://www.google.co.uk/search?q=pricing+guide")
     let landing = traffickit.referrer.organic_landing("https://example.com/pricing", 1)
-    assert landing == "https://example.com/pricing?utm_source=google&utm_medium=organic&utm_campaign=organic"
+    assert landing == "https://example.com/pricing"
     let landing2 = traffickit.referrer.organic_landing("https://example.com/pricing?x=1", 1)
-    assert landing2.contains("?x=1&utm_source=google")
+    assert landing2 == "https://example.com/pricing?x=1"
     let again = traffickit.referrer.organic_landing(landing.clone(), 1)
     assert again == landing
 }

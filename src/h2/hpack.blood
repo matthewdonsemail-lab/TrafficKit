@@ -1,0 +1,519 @@
+/// Policy-aware HPACK encoder in Blood. RFC 7541 leaves several encoding choices open;
+/// Chromium (QUICHE), Gecko (necko), WebKit (CFNetwork) and nghttp2 (curl_cffi) each
+/// choose differently. This module follows the choices measured by Hendrvxx's hpack-server
+/// (h2e1 policy fingerprint) so TrafficKit's HTTP/2 request blocks carry the encoder
+/// policy of the browser they claim to be, not a generic literal-only block.
+namespace traffickit.h2
+
+/// Chromium / Edge / Brave (QUICHE): indexes regular headers and :authority, keeps the
+/// first static name index, never indexes :method or :path, Huffman only when strictly
+/// shorter, indexes authorization, no cookie threshold, no indexing size bound.
+pub fn chromium() -> HpackPolicy {
+    HpackPolicy {
+        engine: "chromium",
+        claims: "Chromium",
+        vector: "ifnnspn",
+        table_response: "t",
+        exact_indexed: true,
+        first_name: true,
+        index_method: false,
+        index_path: false,
+        huffman_always: false,
+        never_index_authorization: false,
+        priority_flag: true,
+        cookie_threshold: 0,
+        indexing_bound_permille: 0,
+        data_frame_cap: 16375,
+        header_block_cap: 16374,
+    }
+}
+
+/// Gecko / Firefox (necko): literal :path even for "/", last static name index,
+/// incrementally indexes :method (the dynamic index walk), always Huffman, never indexes
+/// authorization or cookies under 20 bytes, indexes only up to half the table.
+pub fn gecko() -> HpackPolicy {
+    HpackPolicy {
+        engine: "gecko",
+        claims: "Gecko",
+        vector: "llynapy",
+        table_response: "t",
+        exact_indexed: false,
+        first_name: false,
+        index_method: true,
+        index_path: false,
+        huffman_always: true,
+        never_index_authorization: true,
+        priority_flag: true,
+        cookie_threshold: 20,
+        indexing_bound_permille: 500,
+        data_frame_cap: 16000,
+        header_block_cap: 16384,
+    }
+}
+
+/// WebKit / Safari (CFNetwork): Chromium's exact-match and first-name choices, but
+/// indexes :method, never indexes authorization or short cookies, caps the table at 4096,
+/// indexes up to three quarters of the table, DATA cap 16374, no PRIORITY flag on HEADERS.
+pub fn webkit() -> HpackPolicy {
+    HpackPolicy {
+        engine: "webkit",
+        claims: "WebKit",
+        vector: "ifynsny",
+        table_response: "c",
+        exact_indexed: true,
+        first_name: true,
+        index_method: true,
+        index_path: false,
+        huffman_always: false,
+        never_index_authorization: true,
+        priority_flag: false,
+        cookie_threshold: 20,
+        indexing_bound_permille: 750,
+        data_frame_cap: 16374,
+        header_block_cap: 16384,
+    }
+}
+
+/// nghttp2, the encoder inside curl_cffi. The wire measurements are the curl_cffi
+/// chrome154 profile: it has nghttp2's representation policy (first name index, indexes
+/// :method, never indexes authorization, 20-byte cookie threshold, three-quarter bound)
+/// but sets the PRIORITY flag, caps the table at 4096 and sends 16384-byte DATA frames.
+/// Its vector is identical to WebKit's apart from position 6, which is why DATA frame
+/// size (16384 against WebKit's 16374) is needed to tell Node/nghttp2 from Safari.
+pub fn nghttp2() -> HpackPolicy {
+    HpackPolicy {
+        engine: "nghttp2",
+        claims: "curl_cffi chrome154 / nghttp2",
+        vector: "ifynspy",
+        table_response: "c",
+        exact_indexed: true,
+        first_name: true,
+        index_method: true,
+        index_path: false,
+        huffman_always: false,
+        never_index_authorization: true,
+        priority_flag: true,
+        cookie_threshold: 20,
+        indexing_bound_permille: 750,
+        data_frame_cap: 16384,
+        header_block_cap: 16384,
+    }
+}
+
+/// Look up a policy by engine name. Unknown names fall back to Chromium.
+pub fn policy(engine: str) -> HpackPolicy {
+    if engine == "gecko" || engine == "firefox" { return gecko() }
+    if engine == "webkit" || engine == "safari" { return webkit() }
+    if engine == "nghttp2" || engine == "curl_cffi" { return nghttp2() }
+    chromium()
+}
+
+/// Pick the encoder policy for a fingerprint's browser name (the curl_cffi family names).
+pub fn policy_for_browser(browser: str) -> HpackPolicy {
+    if browser == "firefox" { return gecko() }
+    if browser == "safari" { return webkit() }
+    if browser == "curl_cffi" { return nghttp2() }
+    chromium()
+}
+
+/// The h2e1 fingerprint string: version tag, policy vector and table-size response.
+pub fn fingerprint_string(p: HpackPolicy) -> str {
+    "h2e1_${p.vector}_${p.table_response}"
+}
+
+/// Largest entry size (name + value + 32) the encoder will index into a table of
+/// `table_size` bytes; 0 means it has no bound.
+pub fn indexing_bound(p: HpackPolicy, table_size: u64) -> u64 {
+    if p.indexing_bound_permille == 0 { return 0 }
+    (table_size * p.indexing_bound_permille) / 1000
+}
+
+/// Byte length of the Huffman-coded form of `s`.
+pub fn huffman_len(s: str) -> u64 {
+    let mut_bits: u64 = 0
+    for i in 0..s.len() {
+        mut_bits = mut_bits + traffickit.h2.huffman_bits(s.byte(i).to_u64())
+    }
+    (mut_bits + 7) / 8
+}
+
+/// Huffman-code `s` per RFC 7541 Appendix B, with EOS-bit padding to a byte boundary.
+pub fn huffman_encode(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let mut_acc: u64 = 0
+    let mut_bits: u64 = 0
+    for i in 0..s.len() {
+        let sym = s.byte(i).to_u64()
+        let len = traffickit.h2.huffman_bits(sym.clone())
+        mut_acc = (mut_acc << len) | traffickit.h2.huffman_code(sym.clone())
+        mut_bits = mut_bits + len
+        while mut_bits >= 8 {
+            mut_bits = mut_bits - 8
+            out.push(((mut_acc >> mut_bits) & 255).to_u8())
+        }
+        if mut_bits == 0 {
+            mut_acc = 0
+        } else {
+            mut_acc = mut_acc & ((1u64 << mut_bits) - 1)
+        }
+    }
+    if mut_bits > 0 {
+        let pad = 8 - mut_bits
+        out.push((((mut_acc << pad) | ((1u64 << pad) - 1)) & 255).to_u8())
+    }
+    out
+}
+
+/// Write an HPACK integer with a `prefix_bits`-wide prefix already set to `prefix_value`.
+priv fn push_int(mut out: Vec<u8>, prefix_bits: u64, prefix_value: u64, value: u64) {
+    let cap = (1u64 << prefix_bits) - 1
+    if value < cap {
+        out.push((prefix_value | value).to_u8())
+        return
+    }
+    out.push((prefix_value | cap).to_u8())
+    let mut_v = value - cap
+    while mut_v >= 128 {
+        out.push(((mut_v & 127) | 128).to_u8())
+        mut_v = mut_v >> 7
+    }
+    out.push(mut_v.to_u8())
+}
+
+/// Write a string literal value: Huffman-coded when `coded`, raw otherwise.
+priv fn push_value(mut out: Vec<u8>, s: str, coded: bool) {
+    if coded {
+        let bytes = huffman_encode(s.clone())
+        push_int(mut out, 7, 0x80, bytes.len())
+        for b in bytes { out.push(b) }
+    } else {
+        push_int(mut out, 7, 0, s.len())
+        for i in 0..s.len() { out.push(s.byte(i)) }
+    }
+}
+
+/// True when this policy would Huffman-code `s`: Gecko always codes; the others code
+/// only when the coded byte length is strictly shorter than the raw length.
+pub fn should_huffman(p: HpackPolicy, s: str) -> bool {
+    if s.is_empty() { return false }
+    if p.huffman_always { return true }
+    huffman_len(s.clone()) < s.len()
+}
+
+/// Index of an exact (name, value) match in the static table, or 0.
+pub fn static_exact(name: str, value: str) -> u64 {
+    for i in 1..62 {
+        if traffickit.h2.static_name(i.clone()) == name && traffickit.h2.static_value(i.clone()) == value {
+            return i
+        }
+    }
+    0
+}
+
+/// Index of `name` in the static table: the first entry with that name, or the last
+/// when `first` is false (Gecko, Go, fhttp resolve duplicate static names last).
+pub fn static_name_index(name: str, first: bool) -> u64 {
+    if first {
+        for i in 1..62 {
+            if traffickit.h2.static_name(i.clone()) == name { return i }
+        }
+        return 0
+    }
+    let mut_found: u64 = 0
+    for i in 1..62 {
+        if traffickit.h2.static_name(i.clone()) == name { mut_found = i }
+    }
+    mut_found
+}
+
+/// HPACK entry size: name + value + 32 bytes of overhead (RFC 7541 4.1).
+pub fn entry_size(name: str, value: str) -> u64 {
+    name.len() + value.len() + 32
+}
+
+/// Find an entry in the dynamic table. `exact` matches name and value; otherwise only
+/// the name. Returns its HPACK index (62 for the newest entry) or 0.
+pub fn dyn_find(enc: HpackEncoder, name: str, value: str, exact: bool) -> u64 {
+    let n = enc.dynamic.len()
+    for k in 0..n {
+        let e = enc.dynamic[n - 1 - k].clone()
+        let hit = if exact { e.name == name && e.value == value } else { e.name == name }
+        if hit { return 62 + k }
+    }
+    0
+}
+
+/// Add an entry to the dynamic table, evicting the oldest entries while over the limit.
+/// An entry larger than the table clears the table and is not added (RFC 7541 4.4).
+priv fn dyn_add(mut enc: HpackEncoder, name: str, value: str) {
+    let size = entry_size(name.clone(), value.clone())
+    if size > enc.max_size {
+        enc.dynamic = []
+        enc.dynamic_size = 0
+        return
+    }
+    let mut_total = enc.dynamic_size + size
+    while mut_total > enc.max_size && enc.dynamic.len() > 0 {
+        mut_total = mut_total - entry_size(enc.dynamic[0].name.clone(), enc.dynamic[0].value.clone())
+        let mut_keep: Vec<HpackEntry> = []
+        for j in 1..enc.dynamic.len() { mut_keep.push(enc.dynamic[j].clone()) }
+        enc.dynamic = mut_keep
+    }
+    enc.dynamic_size = mut_total
+    enc.dynamic.push(HpackEntry { name: name.clone(), value: value.clone() })
+}
+
+/// Encode one header into `out` using the encoder's policy, updating the dynamic table.
+pub fn encode_header(mut enc: HpackEncoder, h: Header, mut out: Vec<u8>) {
+    let p = enc.policy.clone()
+    let name = h.name.clone()
+    let value = h.value.clone()
+    let pseudo = name.starts_with(":")
+    let coded = should_huffman(p.clone(), value.clone())
+
+    // Exact match in the dynamic table first.
+    let dyn_exact = dyn_find(enc.clone(), name.clone(), value.clone(), true)
+    if dyn_exact > 0 {
+        push_int(mut out, 7, 0x80, dyn_exact)
+        return
+    }
+
+    // Exact match in the static table.
+    let s_exact = static_exact(name.clone(), value.clone())
+    if s_exact > 0 {
+        if name == ":path" && !p.exact_indexed {
+            // Gecko sends :path / as a literal without indexing, name index 4.
+            push_int(mut out, 4, 0x00, 4)
+            push_value(mut out, value.clone(), coded)
+            return
+        }
+        push_int(mut out, 7, 0x80, s_exact)
+        return
+    }
+
+    // Name-only lookup: the dynamic table (newest first) beats the static table.
+    let mut_name = dyn_find(enc.clone(), name.clone(), "", false)
+    if mut_name == 0 {
+        mut_name = static_name_index(name.clone(), p.first_name)
+    }
+
+    // Sensitive fields: never indexed, so no hop adds them to a table.
+    let short_cookie = name == "cookie" && p.cookie_threshold > 0 && value.len() < p.cookie_threshold
+    let sensitive = (name == "authorization" && p.never_index_authorization) || short_cookie
+    if sensitive {
+        push_int(mut out, 4, 0x10, mut_name)
+        push_value(mut out, value.clone(), coded)
+        return
+    }
+
+    // Decide between incremental indexing and literal without indexing.
+    let mut_incremental = true
+    if name == ":path" { mut_incremental = p.index_path }
+    else if name == ":method" { mut_incremental = p.index_method }
+    else if pseudo && name != ":authority" { mut_incremental = false }
+    if mut_incremental && !pseudo && name != "authorization" && name != "cookie" {
+        let bound = indexing_bound(p.clone(), enc.max_size)
+        if bound > 0 && entry_size(name.clone(), value.clone()) > bound { mut_incremental = false }
+    }
+
+    if mut_incremental {
+        push_int(mut out, 6, 0x40, mut_name)
+        push_value(mut out, value.clone(), coded)
+        dyn_add(mut enc, name.clone(), value.clone())
+    } else {
+        push_int(mut out, 4, 0x00, mut_name)
+        push_value(mut out, value.clone(), coded)
+    }
+}
+
+/// A fresh encoder for one connection. `offered_table_size` is the server's
+/// SETTINGS_HEADER_TABLE_SIZE (4096 when it sends none). Policies that cap at 4096 keep
+/// 4096 when offered more; policies that take the offer use it.
+pub fn encoder_for(engine: str, offered_table_size: u64) -> HpackEncoder {
+    let p = policy(engine)
+    let mut_eff = offered_table_size
+    if offered_table_size > 4096 && p.table_response == "c" { mut_eff = 4096 }
+    HpackEncoder {
+        policy: p.clone(),
+        dynamic: [],
+        dynamic_size: 0,
+        max_size: mut_eff,
+        blocks_encoded: 0,
+    }
+}
+
+/// Encode one request header block. On the first block, if the effective table size
+/// differs from the HPACK default of 4096 and the policy signals size changes, a dynamic
+/// table size update (RFC 7541 6.3) is written first. Pass the same encoder for every
+/// request on one connection so dynamic references carry over.
+pub fn encode_block(mut enc: HpackEncoder, headers: Vec<Header>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if enc.blocks_encoded == 0 && enc.max_size != 4096 && enc.policy.table_response != "n" {
+        push_int(mut out, 5, 0x20, enc.max_size)
+    }
+    for h in headers {
+        encode_header(mut enc, h, mut out)
+    }
+    enc.blocks_encoded = enc.blocks_encoded + 1
+    out
+}
+
+test "RFC 7541 Huffman example and length" {
+    let coded = huffman_encode("www.example.com")
+    assert coded.len() == 12
+    assert coded[0] == 0xf1 && coded[1] == 0xe3 && coded[2] == 0xc2 && coded[3] == 0xe5
+    assert coded[4] == 0xf2 && coded[5] == 0x3a && coded[6] == 0x6b && coded[7] == 0xa0
+    assert coded[8] == 0xab && coded[9] == 0x90 && coded[10] == 0xf4 && coded[11] == 0xff
+    assert huffman_encode("").len() == 0
+    // "/" is 6 bits (011000) and pads with EOS ones (11) to 0x63.
+    let slash = huffman_encode("/")
+    assert slash.len() == 1 && slash[0] == 0x63
+    // "PUT" is 18 bits: one byte Huffman length same as raw, so it is a tie.
+    assert huffman_len("PUT") == 3
+    assert huffman_len("{}{}{}{}{}{}") == 22
+}
+
+test "the static table and Huffman table match RFC 7541" {
+    assert traffickit.h2.static_count() == 61
+    assert traffickit.h2.static_name(1) == ":authority"
+    assert traffickit.h2.static_value(4) == "/"
+    assert traffickit.h2.static_value(7) == "https"
+    assert traffickit.h2.static_name(61) == "www-authenticate"
+    assert traffickit.h2.static_name_index(":path", true) == 4
+    assert traffickit.h2.static_name_index(":path", false) == 5
+    assert static_exact(":method", "GET") == 2
+    assert static_exact(":path", "/") == 4
+    assert static_exact("x-server-huff", "1") == 0
+}
+
+test "Chromium and WebKit index :path / and send a sub path as literal without indexing idx 4" {
+    let hs: Vec<Header> = [
+        Header { name: ":method", value: "GET" },
+        Header { name: ":path", value: "/" },
+        Header { name: ":scheme", value: "https" },
+    ]
+    let mut_cr = encoder_for("chromium", 4096)
+    let root = encode_block(mut mut_cr, hs.clone())
+    assert root[0] == 0x82
+    assert root[1] == 0x84
+    assert root[2] == 0x87
+    let mut_wr = encoder_for("webkit", 4096)
+    let webkit_root = encode_block(mut mut_wr, hs.clone())
+    assert webkit_root[1] == 0x84
+    let sub: Vec<Header> = [
+        Header { name: ":method", value: "GET" },
+        Header { name: ":path", value: "/real/path" },
+    ]
+    let mut_cs = encoder_for("chromium", 4096)
+    let chrome_sub = encode_block(mut mut_cs, sub.clone())
+    assert chrome_sub[0] == 0x82
+    assert chrome_sub[1] == 0x04 // literal without indexing, name index 4
+    let mut_ws = encoder_for("webkit", 4096)
+    let webkit_sub = encode_block(mut mut_ws, sub.clone())
+    assert webkit_sub[1] == 0x04
+}
+
+test "Gecko sends :path / as literal named index 4 with Huffman / and sub paths with last-name index 5" {
+    let root: Vec<Header> = [
+        Header { name: ":method", value: "GET" },
+        Header { name: ":path", value: "/" },
+    ]
+    let mut_gr = encoder_for("gecko", 4096)
+    let g = encode_block(mut mut_gr, root)
+    assert g[0] == 0x82
+    assert g[1] == 0x04
+    assert g[2] == 0x81 && g[3] == 0x63
+    let sub: Vec<Header> = [
+        Header { name: ":method", value: "GET" },
+        Header { name: ":path", value: "/real/path" },
+    ]
+    let mut_gs = encoder_for("gecko", 4096)
+    let s = encode_block(mut mut_gs, sub)
+    assert s[0] == 0x82
+    assert s[1] == 0x05 // literal without indexing, last duplicate name index 5
+    // The path value is Huffman-coded under Gecko's always-compress policy.
+    assert (s[2] & 0x80) == 0x80
+}
+
+test "Gecko indexes :method and walks the dynamic table, Chromium does not" {
+    let p1: Vec<Header> = [Header { name: ":method", value: "PUT" }]
+    let p2: Vec<Header> = [Header { name: ":method", value: "DELETE" }]
+    let mut_c = encoder_for("gecko", 4096)
+    let b1 = encode_block(mut mut_c, p1.clone())
+    // Gecko last static name index for :method is 3, incremental indexing (0x40 | 3), Huffman value.
+    assert b1[0] == 0x43
+    assert (b1[1] & 0x80) == 0x80
+    let b2 = encode_block(mut mut_c, p2)
+    // The new :method name is found in the dynamic table at index 62 (0x40 | 62 = 0x7e).
+    assert b2[0] == 0x7e
+    let mut_ch = encoder_for("chromium", 4096)
+    let c1 = encode_block(mut mut_ch, p1)
+    // Chromium never indexes :method: literal without indexing, first static name index 2, raw PUT.
+    assert c1[0] == 0x02
+    assert c1[1] == 3 && c1[2] == 80 && c1[3] == 85 && c1[4] == 84
+}
+
+test "authorization and short cookies follow each engine's never-indexed rule" {
+    let auth: Vec<Header> = [Header { name: "authorization", value: "Bearer abc" }]
+    let mut_ca = encoder_for("chromium", 4096)
+    let c = encode_block(mut mut_ca, auth.clone())
+    assert c[0] == 0x57 // incremental indexing (6-bit prefix) with name index 23
+    let mut_ga = encoder_for("gecko", 4096)
+    let g = encode_block(mut mut_ga, auth.clone())
+    assert g[0] == 0x1f // never indexed, name index 23 written as 15 + 8
+    let mut_wa = encoder_for("webkit", 4096)
+    let w = encode_block(mut mut_wa, auth)
+    assert w[0] == 0x1f
+    let short: Vec<Header> = [Header { name: "cookie", value: "a=b; c=d" }]
+    let mut_gc = encoder_for("gecko", 4096)
+    let gs = encode_block(mut mut_gc, short.clone())
+    assert gs[0] == 0x1f // under 20 bytes: never indexed, name index 32 = 15 + 17
+    let mut_cc = encoder_for("chromium", 4096)
+    let cs = encode_block(mut mut_cc, short)
+    assert cs[0] == 0x60 // incremental indexing with name index 32 (0x40 | 32)
+}
+
+test "table offer response and size update follow the h2e1 table" {
+    // Gecko takes an 8192 offer and starts the first block with a size update to 8192.
+    let mut_g = encoder_for("gecko", 8192)
+    let hs: Vec<Header> = [Header { name: ":method", value: "GET" }]
+    let g = encode_block(mut mut_g, hs.clone())
+    assert g[0] == 0x3f && g[1] == 0xe1 && g[2] == 0x3f // 0x20 | 31, then 8192 - 31 = 8161 = 97 + 128*63
+    assert g[3] == 0x82
+    // WebKit caps an 8192 offer at 4096: no size update, table stays 4096.
+    let mut_w = encoder_for("webkit", 8192)
+    let w = encode_block(mut mut_w, hs.clone())
+    assert w[0] == 0x82
+    assert mut_w.max_size == 4096
+    assert fingerprint_string(policy("chromium")) == "h2e1_ifnnspn_t"
+    assert fingerprint_string(policy("gecko")) == "h2e1_llynapy_t"
+    assert fingerprint_string(policy("webkit")) == "h2e1_ifynsny_c"
+    assert fingerprint_string(policy("nghttp2")) == "h2e1_ifynspy_c"
+}
+
+test "indexing size bound follows each policy as a fraction of the table" {
+    assert indexing_bound(policy("chromium"), 8192) == 0
+    assert indexing_bound(policy("gecko"), 8192) == 4096
+    assert indexing_bound(policy("webkit"), 8192) == 6144
+    assert indexing_bound(policy("nghttp2"), 4096) == 3072
+    // Gecko refuses to index an entry over 4096 (half of 8192): a 4.5 KB value is
+    // sent as a literal without indexing (0x00, new name) and never reaches the table.
+    let parts: Vec<str> = []
+    for i in 0..450 { parts.push("abcdefghij") }
+    let big: Vec<Header> = [Header { name: "x-big", value: std.text.join(parts, "") }]
+    let mut_g = encoder_for("gecko", 8192)
+    let out = encode_block(mut mut_g, big)
+    // The first block opens with the size update (3 bytes) because Gecko took the 8192 offer.
+    assert out[0] == 0x3f
+    assert out[3] == 0x00
+    assert mut_g.dynamic.len() == 0
+    // Chromium has no bound and tries the insert, which empties its table (entry > 8192).
+    let parts2: Vec<str> = []
+    for i in 0..900 { parts2.push("abcdefghij") }
+    let huge: Vec<Header> = [Header { name: "x-big", value: std.text.join(parts2, "") }]
+    let mut_c = encoder_for("chromium", 8192)
+    let cout = encode_block(mut mut_c, huge)
+    assert cout[0] == 0x3f
+    assert cout[3] == 0x40
+    assert mut_c.dynamic.len() == 0
+}

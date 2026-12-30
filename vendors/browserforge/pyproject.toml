@@ -1,0 +1,67 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "browserforge"
+version = "2.1.0"
+description = "Realistic browser fingerprints and headers, drawn from real devices"
+authors = [{ name = "daijro", email = "daijro.dev@gmail.com" }]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+readme = "README.md"
+requires-python = ">=3.9"
+keywords = [
+    "client",
+    "headers",
+    "fingerprint",
+    "generator",
+    "browser",
+    "http",
+    "scraping",
+    "requests",
+    "playwright",
+]
+classifiers = [
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Internet :: WWW/HTTP :: Browsers",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = ["typing_extensions; python_version < '3.10'"]
+
+[project.optional-dependencies]
+all = ["orjson"]
+
+[project.scripts]
+browserforge = "browserforge.__main__:main"
+
+[project.urls]
+Repository = "https://github.com/daijro/browserforge"
+
+[tool.hatch.build]
+# The weekly model, written by scripts/build_data_packages.py at release time. It is gitignored,
+# so it has to be listed as an artifact to be packaged.
+artifacts = ["/browserforge/data/*"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["browserforge"]
+
+[tool.hatch.build.targets.sdist]
+include = ["browserforge", "README.md", "MIGRATING.md", "RELEASING.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 110
+target-version = "py39"
+# BrowserForge 1 code kept as it was
+extend-exclude = ["browserforge/injectors", "browserforge/bayesian_network.py"]
+
+[tool.ruff.format]
+quote-style = "single"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["E501"]

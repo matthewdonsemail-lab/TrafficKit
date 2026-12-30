@@ -1,0 +1,147 @@
+The Fingerprint You Didn't Choose – The Interpreter
+The Interpreter
+Home Blog
+The Fingerprint You Didn't Choose
+19 Dec, 2026
+Part 1 ended with capture the wire and work from that. So I did, and I still got blocked.
+In the last post we discussed what DevTools shows you is wrong. This is about the part you can't fix by copying headers. The frame layer is mostly a finite, copyable set of integers; a few SETTINGS values in an order, one window increment, a pseudo-header sequence, a header order. That's config, which is why the impersonation libraries match it exactly and the general purpose ones don't bother. But one part of it isn't integers, isn't in any public fingerprint, and is the reason a client can match every hash you can check and still get blocked.
+A month ago I created a profile with BogdanFinn's tls-client matching Chrome on every fingerprint I could publicly check; peetprint, JA4, the Akamai HTTP/2 hash, all identical, yet it was being blocked when real Chrome sailed through. When people say a client "looks like Chrome" on the wire, they mean the peetprint, Akamai fingerprint and JA4 all match. That's the bar, and it isn't a low one, and a lot of clients don't come close, but some do.
+I went and captured a few different HTTP libraries fingerprints using tls.peet.ws to see how well they matched against Chrome 159:
+Client
+Akamai H2 match
+JA4 match
+Chrome 159
+-
+-
+curl-impersonate (chrome_154, latest version)
+identical
+identical
+curl_cffi / impersonate
+identical
+identical
+httpx (stock)
+x
+x
+Go net/http
+x
+x
+Two clients match the Akamai fingerprint exactly, two aren't close, and the gap between them isn't difficulty. httpx and net/http aren't failing at something hard, they're not attempting to look like Chromium. The JA4 column is a different story, and deserves another post on its own which I will make after this one. Then there's another thing that isn't a column at all, and is exactly why my client was still being blocked. This post is everything between the end of the TLS handshake and your first header. What actually gets sent, what matching it takes, and the one piece of it nobody publishes a hash for.
+Correction, 20 Dec. This table originally showed curl-impersonate and curl_cffi as not matching Chrome's JA4. That was wrong, my Chrome capture had attempted session resumption, and the pre_shared_key extension changes the ClientHello. Comparing a resumed handshake against a fresh one produces a JA4 difference that has nothing to do with the client. Both match on a clean comparison.
+What gets sent before your request
+Once ALPN has negotiated h2, the first thing a client sends is a 24 byte connection preface. This is a fixed string, identical in every HTTP/2 client ever written. The preface is PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n and it's deliberately shaped so an HTTP/1.1 server reading it fails rather than trying to parse it as a request. It's the only part of what follows that doesn't vary between clients.
+This is then followed by SETTINGS, then a connection level WINDOW_UPDATE on stream 0. All three go out back to back without waiting for the server, so the ordering is the client's choice, not a negotiation. That is what makes it fingerprintable. After these are sent, only then HEADERS is sent on stream 1.
+So by the time your first header leaves the machine, three frames have already gone out and the server knows a fair amount about what you are.
+SETTINGS
+A SETTINGS frame is a list of 16 bit identifiers with 32 bit values. Six parameters are defined, and a client picks which of them to send.
+ID
+Parameter
+Spec default
+Why it carries signal
+1
+SETTINGS_HEADER_TABLE_SIZE
+4096
+HPACK dynamic table budget
+2
+SETTINGS_ENABLE_PUSH
+1
+Server push accepted; usually 0 in modern clients
+3
+SETTINGS_MAX_CONCURRENT_STREAMS
+unbounded
+Often omitted, or a stack specific cap (100, 1000)
+4
+SETTINGS_INITIAL_WINDOW_SIZE
+65535
+Per-stream flow control window. Varies across stacks
+5
+SETTINGS_MAX_FRAME_SIZE
+16384
+Max frame payload, 16384-16777215
+6
+SETTINGS_MAX_HEADER_LIST_SIZE
+unbounded
+Advisory cap on uncompressed header list size
+Chromium sends four, 1:65536;2:0;4:6291456;6:262144. It doesn't send MAX_CONCURRENT_STREAMS and it doesn't send MAX_FRAME_SIZE. The fact it doesn't get sent is as much a part of the fingerprint as any value that is sent. There are three separate things to get right here; which parameters you send, what order you send them in, and what you set them to. Most libraries miss all three at once.
+Flow control
+Both the connection and each new stream start with a 65,535 byte flow control window. Right after SETTINGS, Chrome sends a WINDOW_UPDATE on stream 0 with an increment of 15663105, which looks arbitrary until you add it to the default: 15,728,640 bytes, exactly 15 MiB. The per-stream window it advertised in SETTINGS is 6291456, exactly 6 MiB. Round numbers, in units nobody writes the fingerprint in. Plenty of clients never send the connection level update at all.
+Priority
+RFC 7540 had clients build a priority tree out of PRIORITY frames, each naming a parent stream, a weight and an exclusivity flag. Almost nobody implemented it properly, and RFC 9113 deprecated the whole thing in favour of RFC 9218's Extensible Priorities; a priority header field, with a PRIORITY_UPDATE frame for changing your mind later.
+So Chrome sends no PRIORITY frames at all, which is the 0 sitting in the middle of its fingerprint. It still sends priority, just as a header (priority: u=0, i). A library still emitting the old tree isn't wrong exactly, but it is showing how old it is.
+HPACK
+Sending user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) ... in full on every request over the same connection would be absurd, so HTTP/2 doesn't. HPACK keeps two tables. The static table is 61 entries fixed in the RFC, identical in every client. :method: GET is index 2, :path: / is index 4, and costs one byte to reference. The dynamic table is built as the connection runs.
+Which means the encoder has a decision to make on every single header. Is this pair worth a slot in the dynamic table, or is it a one off that'll just force out something useful? Each entry costs 32 bytes plus its name and value, so the answer isn't always obvious.
+Those four representations are that decision, written down.
+Instruction
+Prefix
+What goes on the wire
+Dynamic table effect
+Indexed Header Field
+1xxxxxxx
+One index into the static or dynamic table, naming an exact (name, value)
+None. reuses an existing entry
+Literal with Incremental Indexing
+01xxxxxx
+A name (index or literal) plus a literal value
+Adds the pair to the dynamic table
+Literal without Indexing
+0000xxxx
+A name (index or literal) plus a literal value
+None
+Literal Never Indexed
+0001xxxx
+Same, flagged sensitive
+None, and intermediaries must not index it either
+The fifth type 001xxxxx, Dynamic Table Size Update signals a change to the maximum dynamic table size and forces out accordingly. And here's the thing. SETTINGS, window sizes, priority, those are values you can set. Representation isn't a value. It's a judgement the encoder makes per header, and no library exposes it as an option because nobody thinks of it as one.
+Back to the block
+So now this brings me back to the start of the post. I'd created a profile matching Chrome 157 (the current version at the time) identically on every fingerprint that was available to me, yet I was still being blocked. I'd checked every part of the echo endpoint I was using (tls.peet.ws) to see if there was any mismatch, but there was nothing. I did have a moment where I thought I'd figured it out as my peetprint didn't match on one of my refreshes but that was just Pre-Shared Key. I knew it was at the network layer because even a fresh incognito session with no cookies got by perfectly. So I decided to use Wireshark with an SSLKEYLOGFILE and search for any anomalies.
+Since every fingerprint was matched exactly, and I was getting a 403, not a connection reset or COMPRESSION_ERROR, this told me the transport was accepted and my HEADERS block decoded fine. This was a deliberate policy rejection of a valid request. With TLS and the connection control frames ruled out, the only place left was the one part of stream 1 these hashes don't cover, the request headers themselves. This is where I found :path going out as Literal Header Field with Incremental Indexing instead of Chrome's without indexing.
+A real chromium request
+My profile using bogdanfinn/fhttp v0.6.9
+One prefix byte, on one header. That was enough to get blocked.
+That is the part that stuck with me. Peetprint, JA4 and the Akamai fingerprint between them cover the TLS handshake, the SETTINGS frame, the window update, the priority signalling and the pseudo-header order. Not one of them says anything about how a header was encoded. They are not wrong, they are a summary, and a summary is a normalised view. Part 1 was about my debugger showing me a reconstruction of my request. This was the same thing one layer down.
+Why none of the fingerprints caught it
+The reason why none of the hashes caught it is because of what they collect and hash:
+Akamai format = SETTINGS | WINDOW_UPDATE | PRIORITY | pseudo-header order. Says nothing about representation.
+JA4 = TLS only.
+peetprint = tls_versions | protos | groups | sig_algs | key_mode | comp_algs | suites | extension. Nothing about representation either.
+HPACK representation is in none of them, and it's much more subtle compared to your typical extension anomaly.
+How a detector would catch it
+Then I wanted to know how a bot detector could catch an anomaly like this. Most anti-bots I've dealt with haven't caught something like this, and that's because servers that only see decoded headers cannot detect this. To catch it you need to be the thing that is doing the HPACK decode and record what you saw. If said server can see the raw HPACK, it's much simpler to detect. They would resolve the claimed browser version from the user-agent or sec-ch-ua header, pull the expected HPACK profile for that version and diff the observed representation sequence and dynamic table behaviour against it. If it mismatches, that's a strong signal. It won't catch everything, curl-impersonate already encodes :path the way Chrome does, so this signal doesn't see it. What it catches is clients built to match the published hashes, which is most of them.
+The fix that wasn't
+Patching the representation cleared the 403, so I stopped looking. That was a month ago.
+I only noticed the rest of it while putting this post together. Going back through the capture to pull the screenshots above, the name index was still wrong. Chrome references static table entry 4 for :path. fhttp references 5.
+Client
+Representation
+Name index
+First byte
+Chrome 159 (BoringSSL)
+without indexing
+4
+0x04
+curl_cffi chrome154 (nghttp2)
+without indexing
+4
+0x04
+fhttp v0.6.9, unpatched
+incremental indexing
+5
+0x45
+fhttp v0.6.9, my patch
+without indexing
+5
+0x05
+Both indices are legal. RFC 7541 lets an encoder reference any static entry whose name matches, and entries 4 (:path: /) and 5 (:path: /index.html) both carry the name :path. Chrome picks 4. fhttp picks 5, every single time.
+The reason is in fhttp/http2/hpack/tables.go. addEntry does t.byName[f.Name] = id with no check for an existing key. The static table is built in order, so :path gets written at id 4 and then immediately overwritten at id 5. search returns whatever survived, which is always the last entry carrying that name.
+Checking the current release, the same line is still there. This isn't a historical quirk of the version I happened to be on.
+Nobody chose that. It isn't a different judgement about indexing, it's a map being clobbered during initialisation, and it produces a stable difference on essentially every request the library makes. Any header whose name appears more than once in the static table is affected. :path just happens to be the one that fires on every single request.
+That is the part worth sitting with. The block cleared after the first fix, so by every measure available to me the problem was solved. The client was still distinguishable from Chrome by one bit, in the same byte I had just patched, and I would not have known if I hadn't gone back for a screenshot.
+HTTP/3 and HTTP/1.1
+Peet pointed out after the last post that the same normalisation happens on HTTP/1.1 and HTTP/3 and he's right. But the part that interests me is that the HPACK finding isn't really just about HPACK.
+HTTP/3 doesn't use HPACK. It uses QPACK, which solves the same compression problem over a transport where frames can arrive out of order. Same judgement call, index this or don't, Huffman this or don't. Every one of those is a decision the encoder makes, and none of them appears in a published fingerprint.
+HTTP/1.1 has its own version of it. Field names there are case insensitive, so uppercase isn't malformed the way it is in h2, but the casing a client sends is still stable, and so is the order. Anywhere a spec says the encoder may, implementations diverge. Those divergences are on the wire whether or not anyone has written a hash for them.
+The other column
+Now back to the first table we took a look at. That second column has been sitting there unexplained since the top of this post. Two clients reproduce Chrome's HTTP/2 fingerprint perfectly, neither of them matches its JA4. The frame layer got solved because it's a finite set of integers and rarely changes per build. The layer underneath isn't integers, and that is the next post.
+Every tool between you and the wire throws something away. DevTools throws away order and casing. The fingerprint hashes throw away everything that didn't fit the fields somebody chose when they designed them. None of that is a flaw whatsoever; a summary that kept everything would not be a summary.
+It just means whatever is catching you is free to look at the part that got dropped, and you do not get a say in which part that is. The only view with nothing missing from it is the capture.
+Toast this post
+Powered by Bear ʕ•ᴥ•ʔ

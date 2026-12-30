@@ -1,0 +1,118 @@
+# How long the harness module's slow tests take on a GitHub runner (4 vCPU,
+# go test -race unless the line says norace, the default MIMICRY_PROFILES),
+# in seconds, the tier each test runs in, and its go test flags. Read by
+# .github/scripts/harness-shard.sh to pick a CI run's tests and split them
+# into shards; a test not listed counts as 2 seconds, tier core. Taken from
+# the runner's logs (each shard's log has every test's --- PASS line with
+# its duration, and its === RUN line; for a test whose subtests are
+# parallel the --- PASS line says 0.00s, so its time is from === RUN to
+# --- PASS). Parallel subtests are bound by -parallel, by default the
+# runner's 4 CPUs: subtests that mostly wait on a page's own timers get
+# parallel=16 (8 where they compare timings, which an overloaded runner
+# skews), or they take the sum of their subtests over 4.
+#
+# Tiers (.github/scripts/ci-plan.sh picks them):
+#   core      every pull request that runs the harness (one that changes
+#             the library, the harness or a path no owner names), and main
+#   protocol  pull requests touching the HTTP/2, HTTP/3, QUIC or engine code
+#             (PROTOCOL_PATHS in ci-plan.sh), and main
+#   gen       pull requests touching the generators, captures, profile data
+#             or capture parsing (GEN_PATHS in ci-plan.sh), and main
+#   main      pushes to main, the nightly run, workflow_dispatch and release
+#             only: a regression here shows after the merge
+# A new test lands in core, so it runs on every pull request that runs the
+# harness until it is given a line here.
+#
+# A slow test needs a line here, or the shard it lands in can run past the
+# 15-minute limit: `bash .github/scripts/harness-shard.sh all plan 8` prints
+# main's split, `... core,protocol plan 5` a pull request's (ci-plan.sh
+# has each tier's shard count). `Test/regex` runs a slice of a test's
+# subtests as its own unit (a test whose subtests alone take longer than a
+# shard should); the subtests no slice matches run as one more unit. A
+# test's lines share one tier and one set of flags. `TestA|TestB` (tier -)
+# keeps tests in one unit when the run's tiers include them all; its
+# members' own lines give their tiers, flags (which must agree), and
+# weights when they run apart.
+#
+# Flags (optional, comma-separated): norace runs the test without -race,
+# for a test on one goroutine or whose concurrent code other tests run
+# under -race (the detector multiplied the generators' time 12-25 times
+# and the page replays' 36 times, finding nothing); nightrace runs it with
+# -race only in the scheduled nightly run, for a test that compares timings
+# of a few ms; parallel=N runs it with -parallel N.
+#
+# seconds  tier      package          test[/subtests]       flags
+# The generators run on one goroutine (no go statements or parallel
+# subtests in them or the capture decoders), so without -race. Times from
+# a run by hand on 2026-11-08 (every main tier test, 8 shards), as below.
+67         gen       ./cmd/hellogen   TestRegenerateReproducesProfiles     norace
+# These two took 316 s and 204 s with -race (runner, 2026-12-25); weights
+# estimated from 5 s and 2.5 s locally without it.
+12         gen       ./cmd/hellogen   TestRealECHGapReportsPin             norace
+6          gen       ./cmd/hellogen   TestRegenerateReportsAllRefusals     norace
+3          gen       ./cmd/hellogen   TestRegenerateReadsInheritedCaptures norace
+14         gen       ./cmd/h3gen      TestRegenerateReproducesProfiles     norace
+2          gen       ./cmd/h3gen      TestRegenerateReportsAllRefusals     norace
+1          gen       ./cmd/h3gen      TestRegenerateReadsInheritedCaptures norace
+4          gen       ./cmd/kindsgen   TestRegenerateReproducesProfiles     norace
+2          gen       ./cmd/kindsgen   TestRegenerateReportsAllRefusals     norace
+1          gen       ./cmd/kindsgen   TestRegenerateReadsInheritedCaptures norace
+# Its subtests wait out each page's schedule (the longest, h3-broken, about
+# 72 s), but they compare timings: at -parallel 16 the runner's 4 CPUs
+# stalled the process past the browsers' races (2026-11-08), so 8. The
+# rest unit is the iPhone profiles' (h3-broken's 72 s bounds it).
+75         main      ./e2e            TestHTTP3EdgeMatchesBrowser/^chrome-.*-macos             parallel=8,nightrace
+95         main      ./e2e            TestHTTP3EdgeMatchesBrowser/^chrome-.*-windows           parallel=8,nightrace
+75         main      ./e2e            TestHTTP3EdgeMatchesBrowser/^chrome-.*-linux             parallel=8,nightrace
+160        main      ./e2e            TestHTTP3EdgeMatchesBrowser/^firefox-.*-(macos|windows|ios) parallel=8,nightrace
+100        main      ./e2e            TestHTTP3EdgeMatchesBrowser/^firefox-.*-linux            parallel=8,nightrace
+100        main      ./e2e            TestHTTP3EdgeMatchesBrowser/^safari-                     parallel=8,nightrace
+# With MIMICRY_H3_REPEATS=1 (nightly); a push leaves out those whose rules
+# are Chrome's (e2e/h3twin_test.go).
+140        main      ./e2e            TestHTTP3EdgeMatchesBrowser/^edge-                       parallel=8,nightrace
+185        main      ./e2e            TestHTTP3EdgeMatchesBrowser/^brave-                      parallel=8,nightrace
+80         main      ./e2e            TestHTTP3EdgeMatchesBrowser                              parallel=8,nightrace
+65         main      ./e2e            TestQUICInterop
+# Both replay every page capture, decoded once per test binary (pagesOnce,
+# nearly all of their time): apart, each decodes them. Without -race the
+# pair took 16 s (437 s with it, in 2026-11-07's main run); their h2.Conn
+# replays are the code TestConnectionMatchesBrowserTrace, the kinds and
+# cookies tests and internal/h2's own tests run under -race.
+16         -         ./e2e            TestChainedPrioritiesMatchBrowserTraces|TestHPACKReproducesBrowserBlocks
+15         protocol  ./e2e            TestChainedPrioritiesMatchBrowserTraces norace
+15         core      ./e2e            TestHPACKReproducesBrowserBlocks       norace
+10         protocol  ./e2e            TestConnectionMatchesBrowserTrace
+135        protocol  ./e2e            TestHTTP3DownloadMatchesBrowser
+# h3-discovery waits about 51 s (its pauses and the 35 s idle) in every
+# profile.
+115        protocol  ./e2e            TestHTTP3MatchesBrowser                parallel=8
+# One profile's download (the override is the same for every profile).
+30         protocol  ./e2e            TestHTTP3ACKEvery
+# The rerun without HPACK and WebSockets (75 s with them).
+25         core      ./e2e            TestInheritedProfile
+# Each socket waits out the browser's close (Chrome 2 s, about 31 s a
+# profile).
+50         core      ./e2e            TestWebSocketsMatchBrowser             parallel=16
+# Each socket waits out the browser's close (Chrome's 2 s) twice, once per
+# way (about 12 s a subtest); the kinds pages are about 1 s each, twice.
+# Estimated from a local run (36 s for both at -parallel 12), not yet from
+# a runner's log.
+30         core      ./e2e            TestCoreMatchesGoWebSockets            parallel=16
+10         core      ./e2e            TestCoreMatchesGoKinds
+# The client-hints page's script pauses (about 15 s, its subtests in
+# parallel).
+20         core      ./e2e            TestClientHintsMatchesBrowser          parallel=16
+15         core      ./e2e            TestConnectionsMatchBrowser
+15         core      ./e2e            TestCORSMatchesBrowser
+10         core      ./e2e            TestDeflateReproducesBrowserMessages
+10         core      ./e2e            TestNavRedirectsMatchBrowser
+6          core      ./e2e            TestResumptionMatchesBrowser
+# The resume page four times (TestResumptionMatchesBrowser's twice);
+# estimated from it, not yet from a runner's log.
+12         core      ./e2e            TestClientCertMatchesBrowser
+5          core      ./e2e            TestRedirects2MatchesBrowser
+# The ech and ech-h3 pages, each profile with tls.realEch (hellos, like
+# the hrr test's): about 1 to 3 s for all of them in a local run, not yet
+# from a runner's log.
+3          core      ./e2e            TestECHMatchesBrowser
+2          core      ./e2e            TestECHH3MatchesBrowser

@@ -1,0 +1,5 @@
+2026-10-29T22:32:08Z before micro: load average 3.19 1.62 1.54; other containers at 1% CPU or more: 3, 6.29% CPU together
+2026-10-29T22:43:07Z before final-pass1: load average 2.49 2.62 2.17; other containers at 1% CPU or more: 5, 15.32% CPU together
+2026-10-29T23:10:15Z before final-pass2: load average 4.14 3.56 3.37; other containers at 1% CPU or more: 4, 14.40% CPU together
+2026-10-29T23:35:14Z before final-pass3: load average 1.27 2.72 3.30; other containers at 1% CPU or more: 1, 2.50% CPU together
+2026-10-30T00:00:07Z end: load average 1.53 3.04 3.43; other containers at 1% CPU or more: 2, 3.88% CPU together

@@ -7,6 +7,57 @@ pub struct Header {
     pub value: str
 }
 
+/// One entry of the HPACK dynamic table.
+@derive(std.Json)
+pub struct HpackEntry {
+    pub name: str
+    pub value: str
+}
+
+/// How one browser engine's HPACK encoder makes its optional choices, from Hendrvxx's
+/// h2e1 policy fingerprint (Scraping Enthusiasts, Dec 2026). The `vector` has seven
+/// positions: exact match indexed (i/l), duplicate name first or last (f/l), index
+/// :method (y/n), index :path (y/n), Huffman tie break (s/e/a), PRIORITY flag on HEADERS
+/// (p/n), and never-index `authorization` (y/n). The budget fields (indexing bound,
+/// DATA frame cap, header block cap, cookie threshold) sit outside the vector because
+/// they are numbers, not choices.
+@derive(std.Json)
+pub struct HpackPolicy {
+    pub engine: str,
+    pub claims: str,
+    pub vector: str,
+    /// `t` takes the server's table offer, `c` caps at 4096, `n` never signals.
+    pub table_response: str,
+    pub exact_indexed: bool,
+    pub first_name: bool,
+    pub index_method: bool,
+    pub index_path: bool,
+    pub huffman_always: bool,
+    pub never_index_authorization: bool,
+    pub priority_flag: bool,
+    /// Cookies shorter than this many bytes go out as Never Indexed; 0 means no threshold.
+    pub cookie_threshold: u64,
+    /// Largest entry the engine will index as a fraction of the table, in permille
+    /// (500 = half, 750 = three quarters); 0 means no bound.
+    pub indexing_bound_permille: u64,
+    /// Fixed cap on DATA frame payloads in bytes; 0 means honour the peer's maximum.
+    pub data_frame_cap: u64,
+    /// Cap on the first HEADERS frame payload when a block is split; 0 means the peer's maximum.
+    pub header_block_cap: u64,
+}
+
+/// Encoder state for one HTTP/2 connection: the policy, the dynamic table and the
+/// peer's table limit. Pass the same encoder through requests on one connection so
+/// the dynamic table references match a real client's.
+@derive(std.Json)
+pub struct HpackEncoder {
+    pub policy: HpackPolicy,
+    pub dynamic: Vec<HpackEntry>,
+    pub dynamic_size: u64,
+    pub max_size: u64,
+    pub blocks_encoded: u64,
+}
+
 /// What a browser sends before the first request, as checked by HTTP/2 fingerprinting:
 /// the connection preface, SETTINGS pairs, WINDOW_UPDATE, PRIORITY frames and header order.
 @derive(std.Json)

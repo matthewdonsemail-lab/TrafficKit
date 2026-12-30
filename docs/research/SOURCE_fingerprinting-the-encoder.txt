@@ -1,0 +1,209 @@
+Fingerprinting the Encoder – The Interpreter
+The Interpreter
+Home Blog
+Fingerprinting the Encoder
+22 Dec, 2026
+Peet joked about HendrvxxPrint after the last post. I've had a go at working out what it would actually have to contain, and it's harder than it looks.
+After my last post, I was curious about how the raw HPACK behaves between browser engines. Originally I was going to make a post on how some TLS clients don't mimic the JA4 exactly, but when I went back and checked curl-impersonate's JA4 against 159 it matched exactly, and my last check was muddled because of Pre-Shared Key. I will eventually get to the JA4 post anyways as it's the last post of the series.
+If you haven't read the last post, I highly recommend you do as it'll describe the finding exactly, and give you a good idea of what exactly HPACK is. I'll be comparing three different browser engines; Chromium, Gecko and WebKit, to see how differently they behave. I also ran Edge and Brave alongside Chrome. All three are Chromium, so if representation is an encoder property they should come out identical, and if they don't then I'd have measured something other than what I thought I had.
+The last post showed fhttp encodes :path differently to Chrome. That tells you representation can separate a real browser from a library, what it doesn't tell you is whether it separates a real browser from another, and if it can't, there's nothing here worth defining.
+There are three possible outcomes here, and they're all interesting. The first would be that all three browser engines differ cleanly. This would mean that representation is a browser family signal, and not just a bot tell, which is a much bigger claim than the last post's. The second is two match, but the other doesn't, and this tells us something about shared encoder lineage. And the last would be that a browser is inconsistent with itself across request types, that's a finding in itself and it would wreck the design half. I expect that Chromium and Firefox differ, and I'm unsure on the Safari half. I know Chrome and Firefox should differ because Firefox uses its own HPACK encoder in necko, which has nothing to do with Chrome's QUICHE and very well may hold a difference.
+Building the capture
+I don't have a Mac, nor do I have a jailbroken iPhone, so getting Safari's header block meant I had to build something.
+It's a minimal HTTPS server that logs the raw header block bytes before anything touches them. It generates a self signed cert on startup with a SAN for whatever LAN IP you give it, IsCA and serverAuth which is enough for Safari on iOS to trust it once you've accepted it on the device. It reads the connection preface, sends our SETTINGS, loops over frames acknowledging SETTINGS and answering PING, and on a HEADERS frame it gets rid of the PRIORITY and PADDED fields, then logs the header block as hex.
+It is not a real HTTP/2 server. There's no flow control, no CONTINUATION, no HPACK decoding of its own and no HTTP semantics at all. It doesn't need any of that, all I need it to do is get a browser to send one HEADERS frame and log it. The one choice I purposely left in there is the SETTINGS frame. It advertises HEADER_TABLE_SIZE = 8192 instead of the 4096 default and that's what caught the table size signal later on.
+The header block output from the server.
+The headers that can't differ
+Before I get to the results, there is one thing worth getting out of the way. :method: GET goes out as 0x82 on every engine and on fhttp, and POST is 0x83. They are both exact name and value matches against the static table. The encoder has no decision to make and there is nothing to differ on. That turns out to be a recurring pattern for this whole post. The differences show where the specification leaves room for implementation choices. Where the name and value match exactly, every encoder takes the same path and the layer offers no useful signal.
+:path, and why it depends on the path
+Which brings me to :path.
+:path = /
+:path = /real/path
+Chrome / Edge / Brave
+INDEXED idx 4 -> 0x84
+WITHOUT idx 4 -> 0x04
+Firefox 159
+WITHOUT idx 4, Huffman /
+WITHOUT idx 5 -> 0x05
+Safari (iOS)
+INDEXED idx 4 -> 0x84
+WITHOUT idx 4 -> 0x04
+fhttp / tls-client (patched)
+INDEXED idx 4 -> 0x84
+WITHOUT idx 5 -> 0x05
+Index 4 is :path: / and index 5 is :path: /index.html. When the path is /, there is an exact match at index 4. For any other path, only the name matches, and the engines diverge in how they encode it.
+Chromium uses the match and encodes it in a single byte. Firefox takes a different approach, emitting a literal with name index 4 and Huffman encoding the /. This points to a blanket Gecko rule that prevents :path from being indexed, applied before the encoder makes its representation choice. The name index still comes from the best available match, which explains why it is 4 here and 5 in the other cases.
+The same browser can produce different bytes depending on the path, while the differences between browsers almost disappear on the root path. Keep that in mind, it becomes important later.
+The remaining implementation differences
+The rest of the differences are better behaved.
+:method (PUT)
+method value
+HEADERS flags
+table-size update
+Chrome 159
+0x02
+raw
+0x25
+8192
+Edge 159
+0x02
+raw
+0x25
+8192
+Brave 159
+0x02
+raw
+0x25
+8192
+Firefox 159
+0x43
+Huffman
+0x25
+8192
+Safari (iOS)
+0x42
+raw
+0x05
+4096
+fhttp, unpatched
+0x43
+raw
+0x25
+none
+fhttp, patched
+0x43
+raw
+0x25
+none
+Chrome, Edge and Brave are identical across every column, which is exactly what I wanted to see. All three are built on Chromium, so any differences between them would have suggested I was measuring something beyond the encoder itself. Firefox diverges on :path and :method, while Safari differs on the HEADERS flags and table size. What's interesting is that there isn't a single column where all three engines agree. These are five distinct implementation decisions, and the RFC leaves each one open to interpretation.
+Safari's 0x42 is worth looking at on its own. It's incremental indexing, name index 2. First wins like Chromium, incrementally indexed like Gecko. They're separate choices and that's exactly why there's something to fingerprint here.
+Chromium only uses Huffman when the coded form is shorter. Gecko compresses unconditionally. "PUT" is the same length either way so one sends it raw and the other codes it, and it took a value Huffman actually makes longer to show Gecko isn't comparing at all. That's a < in one codebase against no comparison in the other, showing up as one bit on the wire.
+Correction, 23 Dec. I first had Gecko as equal or shorter. A tie looks identical under both rules, so position 5 needed a third state.
+The walking index
+Gecko doesn't just resolve :method differently, it indexes it. Every method gets added to the dynamic table, and the next method references the entry the previous one created. I watched it walk 77, 78, 79, 80, across DELETE, PATCH, OPTIONS, and HEAD. Chromium never indexes :method at all, so it sits on static 2 no matter how many methods you send it.
+The Gecko walk.
+That makes it a different kind of signal. The correct byte on the fourth request depends on how many distinct methods came before it on that connection, which means you can't reproduce it by replaying bytes you captured.
+Patched fhttp matches Gecko on three of those differences. The :path is identical and so is the :method class and index, but it still diverges on two. It sends the method value raw where Gecko Huffman codes it, and it never updates its table size where Gecko matches the 8192 I advertised.
+The representation nobody talks about
+There's a fourth representation in RFC 7541 I hadn't touched yet. Never indexed, 0x10. It's a literal like the others except it's an instruction for every hop downstream as well. Don't put this in your table, and don't let the next hop put it in theirs either, 7.1 of RFC 7541 is where the reasoning is. The dynamic table is a compression oracle, so if you index a secret and an attacker can get requests issued alongside it, the encoded length leaks information about it.
+So I went looking for who actually uses it. I put an authorization header on the probe and fired it twice, because the second request is the one that tells you something. If the first got indexed, the second comes back as a single index byte and you've proven it went to the table.
+authorization
+second request
+cookie
+Chrome 159
+incr, name idx 23
+one index byte, idx 62
+indexed, reused
+Firefox 159
+never, name idx 23
+never again
+indexed, reused
+Safari (iOS)
+never, name idx 23
+never again
+indexed, reused
+fhttp / tls-client
+incr, name idx 23
+one index byte, idx 65
+indexed, reused
+I was expecting Gecko to be the odd one out, because it has been on nearly everything else in this post, but it isn't. Gecko and WebKit both mark authorization as never indexed, and Chromium is the one who doesn't. Chrome puts the bearer token in its dynamic table and then refers to it with a single byte on every later request on that connection.
+What makes this a policy and not an accident is the last column. All four index cookie and reuse it, so none of them are treating "sensitive" as a category they handle generically. They're treating authorization as a specific header that gets specific handling, and two engines decided it needed it while the other didn't.
+It also catches fhttp a second time. It indexes authorization like Chromium while resolving :method last wins like Gecko. That's another inconsistency, and it's cheaper to act on than the :path one. One request carrying the authorization header is enough to catch it.
+The engine switch
+That's where I thought this post was going to end. Then I went back and looked at what each client does on both paths.
+root path
+sub path
+Chromium
+0x84
+0x04
+Gecko
+literal, idx 4
+0x05
+fhttp
+0x84 Chromium
+0x05 Gecko
+On the root path fhttp is identical to Chromium and distinguishable from Firefox. On a sub path it's identical to Firefox and distinguishable from Chromium. It takes the exact match like Chromium, and it falls back last wins like Gecko; neither engine does both.
+Which means you don't need to know what it claims to be. You don't need a profile per engine and you don't need to read the user agent at all. You need one root request and one sub path request, and you ask whether the pair is consistent with any single engine.
+Another correction to my last post. Firefox sends index 5 too. On a sub-path, 0x05 is a normal thing for a real browser to send, and a rule that treats it as suspicious on its own would block real Gecko users. The part that is impossible isn't the byte, it is the combination across two requests.
+Back to the three outcomes
+So back to the three outcomes. The first one happened. All three engines differ cleanly, and representation is a browser family signal rather than just a bot tell. But so did the third. A browser is inconsistent with itself across request types, and it does wreck the design half, because it means there is no byte that identifies an engine.
+That's three times now that measuring one more case has changed the answer. First :path, then :method, then the path value itself. Which leaves the design with a constraint I didn't expect going in. You cannot fingerprint an encoder from one request, you fingerprint it from the relationship between requests.
+The design
+So now this changes the initial fingerprinting mechanism I had in mind. I was hoping it was able to be differentiated within one request, but it simply can't. JA3 and JA4 hash what was observed. The cipher list, the extension list, the things that were actually on the wire, and that's why JA3 broke and JA4 changes on the same client.
+The observation moved, first with extension randomisation and then with session resumption (PSK). JA4 was designed to survive that by sorting, so randomisation doesn't break it, but it does still change because a resumed session carries a different extension set, so one client produces more than one JA4.
+Everything above says to do something different here. I'm not going to hash the bytes, I'm going to hash the policy you inferred from them. The byte changes when the path changes, the policy does not.
+Axis
+Values
+1
+Exact name+value match -> Indexed?
+i indexed / l literal
+2
+Name only fallback with duplicates
+f first / l last
+3
+Incrementally index :method?
+y / n
+4
+Incrementally index :path?
+y / n
+5
+Huffman tie break
+s strictly shorter / e equal or shorter / a always
+6
+PRIORITY flag on HEADERS
+p / n
+7
+Never indexed for authorization?
+y / n
+Chromium: ifnnspn
+Gecko: llynapy
+WebKit: ifynsny
+fhttp (patched): ilynspn
+Four different clients, four strings and only seven characters each. No hashing needed for the core at all. Also, look at fhttp's first two characters, it's an exact match indexed like Chromium, last wins fallback like Gecko.
+Position 4 doesn't change across any of the browsers and fhttp, but it's still a good add because if a client did index :path it'd instantly be anomalous. Position 6 is the odd one out for a different reason. The other five are genuinely encoder decisions, you can find the lines in QUICHE that make Chromium's, but there's no priority logic in an HPACK encoder at all. The PRIORITY flag is the session layer decision to attach a priority field to the frame carrying the encoder's output. It's in the vector because it costs nothing and still provides a useful point of discrimination.
+The dynamic index walk doesn't get a position of its own because it doesn't need one. It's a consequence of position 3. If a client incrementally indexes :method then every new method lands in the dynamic table and the next one references it, and if it doesn't then there is nothing to walk.
+Pseudo-header order is the main thing I've deliberately left out. Chromium sends m,a,s,p, Gecko sends m,p,a,s and WebKit sends m,s,a,p, so it separates all three cleanly and it's sitting in the same captures I already had. But it isn't an encoder decision, it's the order the fields were handed to HPACK in the first place, so it's out of scope here for the same reason position 6 needed flagging. It's also already covered by the Akamai fingerprint if you want it. I tested one other thing that didn't make it either, whether an encoder reuses a dynamic entry when the same method comes around again or inserts a duplicate. Every client that indexes :method at all reuses, so there's nothing there to separate them with.
+So here's the format I've come up with:
+h2e1_ifnnspn_8192
+|     |      |-- table size response: 8192 / 4096 / none
+|     |--------- policy vector
+|--------------- version tag
+If you want more entropy, a fourth component hashing the per header representation map over a set like user-agent, accept, accept-encoding is a good idea. It's similar to JA4_r, and it makes it actually readable over just a hash.
+The tiers
+I've also come up with different tiers based on access levels:
+Tier
+Access
+Differences you can fill
+Vector
+0
+one sub path request, passive
+2, 4, 5, 6
+-f-nsp-
+1
++ a root path request
+adds 1
+if-nsp-
+2
++ your own SETTINGS
+adds table size
+if-nsp-_8192
+3
++ page control, elicited method
+adds 3, 7
+ifnnspn_8192
+The Huffman tie break turns up on any value whose coded form lands on the same length as its raw form, which makes position 5 readable at tier 0. upgrade-insecure-requests: 1 and sec-fetch-user: ?1 both tie, both Chromium and Gecko send them on a top level navigation, and Chromium sends them raw where Gecko Huffman codes them. Safari's navigation carries none of them, but the favicon request straight after does.
+Tier 1 is the one that matters. Take a root request and any sub path request from the same client and check whether the pair is consistent with an engine's policy. Every real browsing session produces both within seconds so this is observable on normal traffic.
+Tier 2 needs you to own the server, which every origin does. Send something other than the 4096 default and see whether the client acknowledges it.
+Tier 3 needs page control. A script that fires a request with an unusual method like DELETE exposes how the client resolves the duplicate static name on :method, and on Gecko it lets you watch the dynamic index walk. It's also the only way to be certain of the tie break rather than lucky, which is worth having when the answer decides whether you're looking at Gecko or a library trying to mimic it.
+Page control is an advantage an anti-bot has that a passive observer doesn't. It already executes JavaScript and generates its own traffic, so this kind of probe is well within its reach, yet I haven't seen a single anti-bot doing it.
+Position 5 is only readable when the request contains a value that ties. A browser always carries one, but a client sending a handful of headers and nothing else might not. I ran fhttp through the server with only a few headers and Tier 0 came back -l-n-p-, and I couldn't separate it from Firefox until the root request landed. Which means the more faithfully a client copies a browser's headers, the more you learn about its encoder policy.
+Unknown positions stay as - because guessing a position you don't have is exactly what JA3 did. Even a partial fingerprint can still be useful, five differences out of seven separates Chromium from Gecko.
+What breaks it
+There are scenarios where this fingerprint breaks. For tier 1, a client that only ever requests one path will never produce a pair. Tier 3 needs cooperation the client can decline as well. Also, HPACK is per-hop, so a CDN/Proxy/corporate middle box re-encode presents its policy and not the browsers.
+It's also worth mentioning that because position 6 is not an encoder property, it moves for different reasons than the rest. It's a networking stack change rather than an HPACK change. That matters more than it sounds, because at tiers 0 and 1 Chromium is -f-nsp- and WebKit is -f-nsn-, and those differ in position 6 and nowhere else. A root request doesn't help you here, so the whole Chromium/WebKit separation on passive traffic rests on the one position that isn't measuring what the rest of the fingerprint measures. Tier 2 is where that stops being true, because the table size splits them as well, 8192 against 4096, and tier 3 then adds positions 3 and 7 on top. So it's the passive tiers that lean on it, and those are the ones you'd actually be running on live traffic.
+I'd rather be told this design is wrong than find out quietly. So if you can produce two clients that collide across a request pair, or one client that produces two different answers I'd love to see it.
+Every position in the fingerprint came from testing one more thing, and every one of those pointed at another. :path led to :method, :method led to the path value, and the path value led to never indexed. I stopped because the post was getting long, not because I ran out of things to look at, and that is probably the most useful thing I can tell you about this layer. If I find anything else worth adding I'll put it in a follow up.
+Don't take this as a new standard, it's my attempt. Though, the layer is real and nothing measures it, but this is a first go at what measuring it would actually mean.
+Merry Christmas and Happy New Years!
+Toast this post
+Powered by Bear ʕ•ᴥ•ʔ

@@ -8,7 +8,7 @@ code keeps these limits:
    the plan. No third-party hosts, no redirects to other hosts by default.
 3. **GET only.** No POST, no forms, no logins, no cookies, no credentials.
 4. **Explicit scope.** `--country`, `--browser`, `--device` limit which fingerprints are used.
-5. **No hidden traffic.** Every visit is written into a plan JSON with its time, page, referrer
+5. **No hidden traffic.** Every visit is written into the SQLite plan rows (and an optional JSON export) with its time, page, referrer
    and profile, so an operator can inspect exactly what would be sent.
 
 Gaps to respect while using it:

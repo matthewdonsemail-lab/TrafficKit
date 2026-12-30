@@ -1,0 +1,157 @@
+/// Visit behaviour timeline built from the ported Myuri models.
+///
+/// A timeline is planned from the same seed as the visit and stored with the
+/// visit row. It holds cursor moves, wheel scroll events, a click and the
+/// dwell time; `crawl --live` can pace these actions and a future browser
+/// driver can replay them. Coordinates are CSS pixels in the visit viewport.
+namespace traffickit.behaviour
+
+/// One planned interaction. `at_ms` is milliseconds after page load.
+@derive(std.Json)
+pub struct Step {
+    /// `move`, `scroll`, `click`, `dwell` or `key`.
+    pub kind: str,
+    pub at_ms: u64,
+    pub x: i64,
+    pub y: i64,
+    pub dx: i64,
+    pub dy: i64,
+    pub key: str,
+}
+
+/// Behaviour attached to one planned visit and stored in `visits.behaviour`.
+@derive(std.Json)
+pub struct VisitBehaviour {
+    pub seed: u64,
+    pub cursor_seed: u64,
+    pub os: str,
+    pub wheel_style: str,
+    pub wpm: u64,
+    pub scroll_px: i64,
+    pub scroll_events: u64,
+    pub scroll_ms: u64,
+    pub move_points: u64,
+    pub move_ms: u64,
+    pub click_dwell_ms: u64,
+    pub dwell_ms: u64,
+    pub total_ms: u64,
+    pub steps: Vec<Step>,
+}
+
+/// An empty timeline, used for plans saved before the behaviour column existed.
+pub fn empty_behaviour() -> VisitBehaviour {
+    VisitBehaviour {
+        seed: 0, cursor_seed: 0, os: "", wheel_style: "", wpm: 0,
+        scroll_px: 0, scroll_events: 0, scroll_ms: 0,
+        move_points: 0, move_ms: 0, click_dwell_ms: 0, dwell_ms: 0, total_ms: 0,
+        steps: [],
+    }
+}
+
+/// Build the action timeline for one page view.
+pub fn visit_behaviour(seed: u64, os: str, viewport_w: u64, viewport_h: u64,
+                       scroll_pct: u64, dwell_ms: u64) -> VisitBehaviour {
+    let w: u64 = if viewport_w < 320 { 1366 } else { viewport_w }
+    let h: u64 = if viewport_h < 320 { 768 } else { viewport_h }
+    let t = traffickit.behaviour.traits_for_seed(seed, os.clone())
+    let cursor_seed: u64 = seed + 7919u64
+    let mut_pick = traffickit.behaviour.rng(cursor_seed)
+    let start_x: i64 = ((w.to_f64()) * (0.24 + 0.34 * traffickit.behaviour.next(mut mut_pick))).to_i64()
+    let start_y: i64 = ((h.to_f64()) * (0.52 + 0.34 * traffickit.behaviour.next(mut mut_pick))).to_i64()
+    let target_x: i64 = ((w.to_f64()) * (0.40 + 0.20 * traffickit.behaviour.next(mut mut_pick))).to_i64()
+    let target_y: i64 = ((h.to_f64()) * (0.34 + 0.18 * traffickit.behaviour.next(mut mut_pick))).to_i64()
+    let steps: Vec<Step> = []
+    let mut_move = traffickit.behaviour.rng(cursor_seed + 1u64)
+    let pts = traffickit.behaviour.plan_move(start_x, start_y, target_x, target_y, mut mut_move,
+        t.mouse_speed, t.overshoot_radius, t.overshoot_threshold, t.correction_speed,
+        t.overshoot_dwell_min, t.overshoot_dwell_max)
+    let mut_move_ms: u64 = 0
+    let mut_cursor_x: i64 = target_x
+    let mut_cursor_y: i64 = target_y
+    for p in pts.clone() {
+        if p.t_ms < 0 { continue }
+        steps.push(Step { kind: "move", at_ms: p.t_ms.to_u64(), x: p.x, y: p.y, dx: 0, dy: 0, key: "" })
+        mut_move_ms = p.t_ms.to_u64()
+        mut_cursor_x = p.x
+        mut_cursor_y = p.y
+    }
+    let _ = (mut_cursor_x, mut_cursor_y)
+    // Scroll after a short look at the landing viewport.
+    let mut_clock: u64 = mut_move_ms + 250u64 + (traffickit.behaviour.next(mut mut_pick) * 350.0).to_u64()
+    let scroll_start: u64 = mut_clock
+    let pct: u64 = if scroll_pct > 100 { 100 } else { scroll_pct }
+    // Assume a page about three viewports tall, so max scroll is two viewports.
+    let desired: f64 = (h.to_f64() * 2.0) * (pct.to_f64() / 100.0)
+    let mut_wheel = traffickit.behaviour.rng(cursor_seed + 3u64)
+    let evs = traffickit.behaviour.generate_wheel_path(desired, mut mut_wheel, t.wheel_style.clone(), 100, 16, 1.0, .None)
+    let mut_scroll_px: i64 = 0
+    for ev in evs.clone() {
+        steps.push(Step { kind: "scroll", at_ms: mut_clock, x: mut_cursor_x, y: mut_cursor_y, dx: 0, dy: ev.delta_y, key: "" })
+        let mut_dt: i64 = traffickit.behaviour.js_round(ev.delta_time.to_f64() / t.scroll_speed)
+        if mut_dt < 1 { mut_dt = 1 }
+        mut_clock += mut_dt.to_u64()
+        mut_scroll_px += ev.delta_y
+    }
+    let scroll_ms: u64 = mut_clock - scroll_start
+    // A click on the chosen link after the scroll settles.
+    let mut_click = traffickit.behaviour.rng(cursor_seed + 7u64)
+    let click = traffickit.behaviour.plan_click(mut mut_click, 1)
+    mut_clock += 200u64 + (traffickit.behaviour.next(mut mut_pick) * 400.0).to_u64()
+    let click_at: u64 = mut_clock + if click.dwell_ms > 0 { click.dwell_ms.to_u64() } else { 0u64 }
+    steps.push(Step { kind: "click", at_ms: click_at, x: target_x, y: target_y, dx: 0, dy: 0, key: "" })
+    let hold: u64 = if click.presses.len() > 0 {
+        let p = click.presses[0]
+        let d: i64 = p.up_ms - p.down_ms
+        if d > 0 { d.to_u64() } else { 0u64 }
+    } else { 0u64 }
+    let mut_end: u64 = click_at + hold
+    if mut_clock > mut_end { mut_end = mut_clock }
+    let total_ms: u64 = mut_end + dwell_ms
+    VisitBehaviour {
+        seed: seed,
+        cursor_seed: cursor_seed,
+        os: os.clone(),
+        wheel_style: t.wheel_style,
+        wpm: t.wpm.to_u64(),
+        scroll_px: mut_scroll_px,
+        scroll_events: evs.len(),
+        scroll_ms: scroll_ms,
+        move_points: pts.len(),
+        move_ms: mut_move_ms,
+        click_dwell_ms: if click.dwell_ms > 0 { click.dwell_ms.to_u64() } else { 0u64 },
+        dwell_ms: dwell_ms,
+        total_ms: total_ms,
+        steps: steps,
+    }
+}
+
+test "visit behaviour is deterministic and monotonic" {
+    let a = traffickit.behaviour.visit_behaviour(1234, "Windows", 1366, 768, 55, 1200)
+    let b = traffickit.behaviour.visit_behaviour(1234, "Windows", 1366, 768, 55, 1200)
+    assert a.steps.len() == b.steps.len()
+    assert a.total_ms == b.total_ms
+    assert a.scroll_px == b.scroll_px
+    assert a.move_points > 0
+    assert a.scroll_events > 0
+    assert a.wheel_style == "notched"
+    let mut_prev: u64 = 0
+    let mut_kinds: u64 = 0
+    for i in 0..a.steps.len() {
+        assert a.steps[i].at_ms == b.steps[i].at_ms
+        assert a.steps[i].kind == b.steps[i].kind
+        assert a.steps[i].at_ms >= mut_prev
+        mut_prev = a.steps[i].at_ms
+        if a.steps[i].kind != "move" { mut_kinds += 1 }
+    }
+    assert mut_kinds >= 2
+    assert a.total_ms > a.click_dwell_ms
+}
+
+test "macOS visits use mac wheel style and zero scroll depth plans no wheel events" {
+    let mac = traffickit.behaviour.visit_behaviour(9, "macOS", 1440, 900, 40, 500)
+    assert mac.wheel_style == "macos"
+    assert mac.scroll_events > 0
+    let none = traffickit.behaviour.visit_behaviour(9, "Windows", 1366, 768, 0, 500)
+    assert none.scroll_events == 0
+    assert none.scroll_px == 0
+}

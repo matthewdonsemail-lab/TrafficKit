@@ -12,9 +12,11 @@
 ## Sections
 
 1. `enums` — fingerprint_state, plan_state, visit_state, visit_source, run_state.
-2. `tables` — fingerprints, profiles, plans, pages, referrers, visits, runs. These describe the
-   SQLite shape for when the store moves from JSON to a database (CyberGTM uses sql.sqlite);
-   today the fingerprint store is the JSON file `data/fingerprints.json`.
+2. `tables` — fingerprints, profiles, plans, pages, referrers, visits, runs. These are the
+   SQLite schema of `data/traffickit.db`; `src/store/constants.blood` holds the matching
+   `CREATE TABLE` statements and `src/store/types.blood` holds one `sql.Row` Blood struct per
+   table. `visits` also carries a snapshot of the visitor fields so a plan replays on its own.
+   JSON is only used at the edges (`--from`, `--json`, `--out`).
 3. `mcp.tools` — seven tools, each wrapping a CLI command:
    `fingerprintsSummary` (fingerprints --country ...), `fingerprintsRefresh`
    (fingerprints --synth ...), `profileDerive` (profile ID), `tlsDigest` (tls NAME),

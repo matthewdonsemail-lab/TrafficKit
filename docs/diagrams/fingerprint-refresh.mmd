@@ -6,7 +6,7 @@ flowchart LR
   D --> E{FINGERPRINT_SOURCE_URL set?}
   E -->|yes| F[traffickit fingerprints --from URL = merge new ids]
   E -->|no| G[keep synthesized store]
-  F --> H[git add data/fingerprints.json]
+  F --> H[git add data/traffickit.db]
   G --> H
   H --> I{changed?}
   I -->|yes| J[commit + push to main]

@@ -10,7 +10,7 @@ pub struct Visit {
     pub visitor: str,
     /// Target page (no Google markers).
     pub page: str,
-    /// Target page with `utm_source=google&utm_medium=organic&utm_campaign=organic` added.
+    /// Landing URL as ranked: the target page URL, with no synthetic `utm_*` markers.
     pub landing: str,
     /// Referer header value: a Google search URL for the visitor's country.
     pub referer: str,
@@ -38,10 +38,14 @@ pub struct Visit {
     pub scroll_pct: u64,
     pub pages_in_session: u64,
     pub bounce_pct: u64,
+    /// Myuri-style cursor, scroll, click and dwell timeline for this visit.
+    pub behaviour: traffickit.behaviour.VisitBehaviour,
 }
 
 @derive(std.Json)
 pub struct Plan {
+    /// Primary key in the SQLite `plans` table, such as `plan-3-1798618891`.
+    pub id: str = "",
     pub target: str,
     pub host: str,
     pub generated_at: i64,
@@ -51,6 +55,8 @@ pub struct Plan {
     pub country: str,
     pub browser: str,
     pub visits: Vec<Visit>,
+    /// The derived User Agent Profiles behind the visits, stored in the `profiles` table.
+    pub profiles: Vec<traffickit.profile.UserAgentProfile> = [],
 }
 
 @derive(std.Json)

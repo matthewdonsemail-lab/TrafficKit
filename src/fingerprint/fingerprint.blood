@@ -1,16 +1,15 @@
 /// Load, merge, filter and summarize the fingerprint store.
 namespace traffickit.fingerprint
 
-/// Read the store from a JSON file.
-pub fn load(path: str) -> FingerprintStore needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    let text = std.sys.Fs.read_text(path)?
+/// Decode an exported or upstream fingerprint store JSON. The store itself lives in SQLite
+/// (`traffickit.store`); JSON is only the import/export shape for `--from` and `--json`.
+pub fn decode_store(text: str) -> FingerprintStore fails { std.json.Bad, std.Malformed } {
     std.json.decode<FingerprintStore>(text)?
 }
 
-/// Write the store as pretty-free JSON with a trailing newline.
-pub fn save(path: str, store: FingerprintStore) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all("data")?
-    std.sys.write_text(path, "${std.json.encode(store)}\n")?
+/// Encode a store as JSON for export.
+pub fn encode_store(store: FingerprintStore) -> str {
+    std.json.encode(store.clone())
 }
 
 /// Fingerprints that match a scope. An empty field in the scope matches everything.

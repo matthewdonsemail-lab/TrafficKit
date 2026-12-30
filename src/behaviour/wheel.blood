@@ -1,0 +1,234 @@
+/// Myuri's mouse-wheel model, ported to Blood (`vendors/myuri/python/src/myuri/motion/wheel_model.py`).
+///
+/// A wheel moves the page in whole notches (Windows/Linux) or accelerated
+/// lines in 20 ms frames (macOS). Same seed -> same events as Myuri's Python
+/// and TypeScript packages.
+namespace traffickit.behaviour
+
+/// One wheel event and the wait after it.
+@derive(std.Eq, std.Show)
+pub struct ScrollEvent {
+    pub delta_time: i64,
+    /// Positive scrolls down, negative scrolls up.
+    pub delta_y: i64,
+}
+
+priv fn sign_of(x: f64) -> i64 {
+    if x > 0.0 { 1i64 } else if x < 0.0 { -1i64 } else { 0i64 }
+}
+
+priv fn lognormal(mut r: Rng, mu: f64, sd: f64) -> f64 {
+    std.f64.exp(gaussian(mut r, mu, sd))
+}
+
+priv fn clamp_f(x: f64, lo: f64, hi: f64) -> f64 {
+    clamp(x, lo, hi)
+}
+
+priv fn max_units(max_delta: Option<f64>, unit: i64) -> f64 {
+    match max_delta {
+        .Some(d) => {
+            let m: f64 = std.f64.floor(d / unit.to_f64())
+            if m < 1.0 { 1.0 } else { m }
+        }
+        .None => 1.0e18,
+    }
+}
+
+priv struct FrameCount {
+    pub frame: i64,
+    pub notches: i64,
+}
+
+priv fn cap_frames(frames: Vec<FrameCount>, most: f64) -> Vec<FrameCount> {
+    let mut_overflow: bool = false
+    for i in 0..frames.len() {
+        if frames[i].notches.to_f64() > most {
+            mut_overflow = true
+            break
+        }
+    }
+    if !mut_overflow {
+        let copy: Vec<FrameCount> = []
+        for f in frames { copy.push(FrameCount { frame: f.frame, notches: f.notches }) }
+        return copy
+    }
+    let out: Vec<FrameCount> = []
+    let mut_carry: i64 = 0
+    let mut_at: i64 = -1000000000
+    for i in 0..frames.len() {
+        let frame: i64 = frames[i].frame
+        let notches: i64 = frames[i].notches
+        while mut_carry > 0 && mut_at + 1 < frame {
+            mut_at += 1
+            let cap: i64 = most.to_i64()
+            let take: i64 = if mut_carry < cap { mut_carry } else { cap }
+            out.push(FrameCount { frame: mut_at, notches: take })
+            mut_carry -= take
+        }
+        let total: i64 = notches + mut_carry
+        let cap: i64 = most.to_i64()
+        let take: i64 = if total < cap { total } else { cap }
+        out.push(FrameCount { frame: frame, notches: take })
+        mut_carry = total - take
+        mut_at = frame
+    }
+    while mut_carry > 0 {
+        mut_at += 1
+        let cap: i64 = most.to_i64()
+        let take: i64 = if mut_carry < cap { mut_carry } else { cap }
+        out.push(FrameCount { frame: mut_at, notches: take })
+        mut_carry -= take
+    }
+    out
+}
+
+priv fn notched_path(target: f64, mut r: Rng, px_per_notch: i64, stroke_scale: f64, max_delta: Option<f64>) -> Vec<ScrollEvent> {
+    let sign: i64 = sign_of(target)
+    let abs_target: f64 = if target < 0.0 { -target } else { target }
+    let mut_left: i64 = js_round(abs_target / px_per_notch.to_f64())
+    if mut_left < 1 { mut_left = 1 }
+    let frames: Vec<FrameCount> = []
+    let mut_start: f64 = 0.0
+    let nudged: bool = mut_left <= 7
+    while mut_left > 0 {
+        let mut_size: f64 = if nudged {
+            if frames.is_empty() { 1.0 } else { lognormal(mut r, 0.6931471805599453, 0.54) }
+        } else {
+            lognormal(mut r, 2.079, 0.342) * stroke_scale
+        }
+        let mut_n: i64 = js_round(mut_size)
+        if mut_n < 1 { mut_n = 1 }
+        if mut_n > mut_left { mut_n = mut_left }
+        let mut_duration: f64 = clamp_f(lognormal(mut r, 4.828, 0.352), 60.0, 450.0)
+        let notch_cap: f64 = mut_n.to_f64() * 33.333333333333336
+        if mut_duration > notch_cap { mut_duration = notch_cap }
+        let mut_regrip: f64 = if nudged {
+            lognormal(mut r, 4.258, 0.446)
+        } else {
+            lognormal(mut r, 4.828, 0.727)
+        }
+        mut_regrip = clamp_f(mut_regrip, 50.0, 600.0)
+        let mut_last: f64 = mut_start
+        for i in 0..mut_n {
+            let frac: f64 = (i.to_f64() + 0.5) / mut_n.to_f64()
+            let ramp: f64 = 1.0 - std.f64.pow(1.0 - frac, 0.5)
+            mut_last = mut_start + mut_duration * ramp
+            let frame: i64 = js_round(mut_last / 16.666666666666668)
+            if !frames.is_empty() && frames[frames.len() - 1].frame == frame {
+                frames[frames.len() - 1].notches += 1
+            } else {
+                frames.push(FrameCount { frame: frame, notches: 1 })
+            }
+        }
+        mut_left -= mut_n
+        mut_start = mut_last + mut_regrip
+    }
+    let capped: Vec<FrameCount> = cap_frames(frames, max_units(max_delta, px_per_notch))
+    let end_base: f64 = (capped[capped.len() - 1].frame + 1).to_f64() * 16.666666666666668
+    let mut_end: f64 = mut_start
+    if mut_end < end_base { mut_end = end_base }
+    let events: Vec<ScrollEvent> = []
+    for i in 0..capped.len() {
+        let at0: i64 = if i < capped.len() { js_round(capped[i].frame.to_f64() * 16.666666666666668) } else { js_round(mut_end) }
+        let at1: i64 = if i + 1 < capped.len() { js_round(capped[i + 1].frame.to_f64() * 16.666666666666668) } else { js_round(mut_end) }
+        events.push(ScrollEvent { delta_time: at1 - at0, delta_y: sign * capped[i].notches * px_per_notch })
+    }
+    events
+}
+
+priv fn mac_path(target: f64, mut r: Rng, px_per_line: i64, max_delta: Option<f64>) -> Vec<ScrollEvent> {
+    let sign: i64 = sign_of(target)
+    let most: f64 = max_units(max_delta, px_per_line)
+    let abs_target: f64 = if target < 0.0 { -target } else { target }
+    let mut_left: i64 = js_round(abs_target / px_per_line.to_f64())
+    if mut_left < 1 { mut_left = 1 }
+    let events: Vec<ScrollEvent> = []
+    let mut_lines: i64 = 0
+    while mut_left > 0 {
+        let mut_frames: i64 = 1
+        if !(traffickit.behaviour.next(mut r) < 0.33) {
+            let duration: f64 = clamp_f(lognormal(mut r, 5.215, 0.552), 60.0, 450.0)
+            mut_frames = js_round(duration / 20.0)
+            if mut_frames < 2 { mut_frames = 2 }
+        }
+        if mut_lines > 0 {
+            if traffickit.behaviour.next(mut r) < 0.45 { mut_lines -= 1 }
+        } else {
+            mut_lines = 1
+        }
+        if mut_lines < 1 { mut_lines = 1 }
+        let peak_draw: f64 = clamp_f(gaussian(mut r, 10.0, 1.6), 6.0, 13.0)
+        let mut_peak: i64 = js_round(peak_draw)
+        if mut_peak < mut_lines { mut_peak = mut_lines }
+        let mut_f: i64 = 0
+        while mut_f < mut_frames && mut_left > 0 {
+            if mut_f > 0 {
+                let step: i64 = if traffickit.behaviour.next(mut r) < 0.2 {
+                    5
+                } else {
+                    1 + std.f64.floor(traffickit.behaviour.next(mut r) * 3.0).to_i64()
+                }
+                mut_lines += step
+                if mut_lines > mut_peak { mut_lines = mut_peak }
+            }
+            let cap: i64 = most.to_i64()
+            let mut_sent: i64 = mut_lines
+            if mut_sent > mut_left { mut_sent = mut_left }
+            if mut_sent > cap { mut_sent = cap }
+            mut_left -= mut_sent
+            let last: bool = mut_f + 1 == mut_frames || mut_left == 0
+            let mut_gap: f64 = if last {
+                clamp_f(lognormal(mut r, 4.952, 0.563), 50.0, 600.0)
+            } else {
+                if traffickit.behaviour.next(mut r) < 0.1 { 40.0 } else { 20.0 }
+            }
+            let gap: i64 = js_round(mut_gap)
+            events.push(ScrollEvent { delta_time: gap, delta_y: sign * mut_sent * px_per_line })
+            if last && gap.to_f64() > 150.0 { mut_lines = 0 }
+            mut_f += 1
+        }
+    }
+    events
+}
+
+/// Plan a wheel scroll of about `desired_d` pixels. Same draws as Myuri.
+pub fn generate_wheel_path(desired_d: f64, mut r: Rng, style: str, px_per_notch: i64,
+                           px_per_line: i64, stroke_scale: f64, max_delta: Option<f64>) -> Vec<ScrollEvent> {
+    if js_round(desired_d) == 0 { return [] }
+    if style == "macos" {
+        mac_path(desired_d, mut r, px_per_line, max_delta)
+    } else {
+        notched_path(desired_d, mut r, px_per_notch, stroke_scale, max_delta)
+    }
+}
+
+test "wheel notched matches Myuri for seed 1234 and 1200 px" {
+    let mut_r = traffickit.behaviour.rng(1234)
+    let ev = traffickit.behaviour.generate_wheel_path(1200.0, mut mut_r, "notched", 100, 16, 1.0, .None)
+    assert ev.len() == 12
+    assert ev[0].delta_time == 17
+    assert ev[0].delta_y == 100
+    assert ev[4].delta_time == 33
+    assert ev[5].delta_time == 500
+    assert ev[11].delta_time == 86
+    let sum: i64 = ev[0].delta_y + ev[1].delta_y + ev[2].delta_y + ev[3].delta_y + ev[4].delta_y + ev[5].delta_y + ev[6].delta_y + ev[7].delta_y + ev[8].delta_y + ev[9].delta_y + ev[10].delta_y + ev[11].delta_y
+    assert sum == 1200
+}
+
+test "wheel macos matches Myuri for seed 7 and 600 px" {
+    let mut_r = traffickit.behaviour.rng(7)
+    let ev = traffickit.behaviour.generate_wheel_path(600.0, mut mut_r, "macos", 100, 16, 1.0, .None)
+    assert ev.len() == 8
+    assert ev[0].delta_time == 88
+    assert ev[1].delta_y == 16
+    assert ev[2].delta_y == 48
+    assert ev[7].delta_time == 423
+    assert ev[7].delta_y == 64
+}
+
+test "wheel rounds to zero for no distance" {
+    let mut_r = traffickit.behaviour.rng(1)
+    let ev = traffickit.behaviour.generate_wheel_path(0.4, mut mut_r, "notched", 100, 16, 1.0, .None)
+    assert ev.is_empty()
+}

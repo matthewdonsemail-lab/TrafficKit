@@ -1,0 +1,67 @@
+/// Myuri's deterministic random stream, ported to Blood.
+///
+/// Mulberry32 gives the same numbers as `vendors/myuri` (Python and TypeScript)
+/// for the same seed. Blood's `std.f64` supplies the math functions used by
+/// the Gaussian draw.
+namespace traffickit.behaviour
+
+/// Mulberry32 state. Same seed -> same stream.
+pub struct Rng {
+    pub state: u64,
+}
+
+/// Build a stream from a seed (low 32 bits, like JS `seed >>> 0`).
+pub fn rng(seed: u64) -> Rng {
+    Rng { state: seed % 4294967296u64 }
+}
+
+/// Next float in `[0, 1)`.
+pub fn next(mut r: Rng) -> f64 {
+    let mask = 4294967295u64
+    r.state = (r.state + 1831565813u64) % 4294967296u64
+    let mut_t: u64 = r.state
+    mut_t = ((mut_t ^ (mut_t / 32768u64)) * (mut_t | 1u64)) % 4294967296u64
+    mut_t = mut_t ^ ((mut_t + (((mut_t ^ (mut_t / 128u64)) * (mut_t | 61u64)) % 4294967296u64)) % 4294967296u64)
+    mut_t = mut_t % 4294967296u64
+    ((mut_t ^ (mut_t / 16384u64)) % 4294967296u64).to_f64() / 4294967296.0
+}
+
+/// Standard normal sample via Box-Muller (Myuri's `gaussian`).
+pub fn gaussian(mut r: Rng, mean: f64, sd: f64) -> f64 {
+    let mut_u1: f64 = next(mut r)
+    while mut_u1 <= 0.0 {
+        mut_u1 = next(mut r)
+    }
+    let u2: f64 = next(mut r)
+    let z: f64 = std.f64.pow(-2.0 * std.f64.ln(mut_u1), 0.5) * std.f64.cos(6.283185307179586 * u2)
+    mean + z * sd
+}
+
+/// JS `Math.round` for a float: floor(x + 0.5).
+pub fn js_round(x: f64) -> i64 {
+    std.f64.floor(x + 0.5).to_i64()
+}
+
+/// Clamp a float to `[lo, hi]`.
+pub fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+test "Mulberry32 matches the Myuri Python stream for seed 1234" {
+    let mut_r = traffickit.behaviour.rng(1234)
+    let a: u64 = (traffickit.behaviour.next(mut mut_r) * 1_000_000_000_000.0).to_u64()
+    let b: u64 = (traffickit.behaviour.next(mut mut_r) * 1_000_000_000_000.0).to_u64()
+    assert a == 73_294_978_123u64
+    assert b == 703_411_989_845u64
+}
+
+test "gaussian and rounding are deterministic" {
+    let mut_r = traffickit.behaviour.rng(5)
+    let g1: i64 = (traffickit.behaviour.gaussian(mut mut_r, 1.0, 0.1) * 1_000_000.0).to_i64()
+    let mut_s = traffickit.behaviour.rng(5)
+    let g2: i64 = (traffickit.behaviour.gaussian(mut mut_s, 1.0, 0.1) * 1_000_000.0).to_i64()
+    assert g1 == g2
+    assert traffickit.behaviour.js_round(2.5) == 3
+    assert traffickit.behaviour.js_round(-0.5) == 0
+    assert traffickit.behaviour.clamp(5.0, 0.0, 2.0) == 2.0
+}

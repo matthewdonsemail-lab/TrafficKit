@@ -1,0 +1,82 @@
+{
+  "name": "@jwriter20/myuri",
+  "version": "6.0.4",
+  "description": "API-agnostic human-like browser cursor, keyboard, and scroll simulation. Bring your own driver (Playwright, CDP, Puppeteer, or custom).",
+  "homepage": "https://github.com/JWriter20/Myuri#readme",
+  "bugs": {
+    "url": "https://github.com/JWriter20/Myuri/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JWriter20/Myuri.git",
+    "directory": "js"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "license": "LGPL-3.0-or-later",
+  "author": "Jake Writer",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./drivers": {
+      "types": "./dist/drivers/index.d.ts",
+      "import": "./dist/drivers/index.js",
+      "default": "./dist/drivers/index.js"
+    },
+    "./settings": {
+      "types": "./dist/settings.d.ts",
+      "import": "./dist/settings.js",
+      "default": "./dist/settings.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepublishOnly": "npm run build",
+    "prepack": "node -e \"const fs=require('fs');for (const f of ['LICENSE','NOTICE']) fs.copyFileSync('../'+f, f)\""
+  },
+  "keywords": [
+    "playwright",
+    "puppeteer",
+    "cdp",
+    "automation",
+    "human-like",
+    "mouse",
+    "cursor",
+    "typing",
+    "scroll",
+    "anti-detection"
+  ],
+  "dependencies": {
+    "cursory-js": "^2.1.0"
+  },
+  "peerDependencies": {
+    "playwright-core": ">=1.40.0"
+  },
+  "peerDependenciesMeta": {
+    "playwright-core": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "playwright-core": "^1.58.2",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.0"
+  }
+}

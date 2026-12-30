@@ -119,6 +119,27 @@ tables:
       state: {type: text, enum: visit_state, default: planned}
       http_status: {type: integer, default: "0"}
       note: {type: text, default: "''"}
+      # Snapshot of the visitor identity at planning time, so a plan replays without joining.
+      browser: {type: text}
+      os: {type: text}
+      device: {type: text}
+      user_agent: {type: text}
+      tls_profile: {type: text}
+      ja3: {type: text}
+      ja4: {type: text}
+      viewport_w: {type: integer}
+      viewport_h: {type: integer}
+      screen_w: {type: integer}
+      screen_h: {type: integer}
+      touch_points: {type: integer}
+      canvas_noise: {type: integer}
+      dwell_min_ms: {type: integer}
+      dwell_max_ms: {type: integer}
+      scroll_pct: {type: integer}
+      pages_in_session: {type: integer}
+      bounce_pct: {type: integer}
+      # JSON timeline from ported Myuri models: cursor, scroll, click, dwell.
+      behaviour: {type: text, default: "'{}'"}
 
   runs:
     columns:
@@ -182,7 +203,7 @@ hooks:
     PreToolUse:
       - matcher: "mcp_traffickit_trafficCrawl"
         type: command
-        command: "./traffickit.exe crawl data/plan.example.json"
+        command: "./traffickit.exe crawl latest"
         timeout: 30
         purpose: "always print the dry-run plan first; a live crawl needs --live on purpose"
     PostToolUse:
@@ -204,7 +225,7 @@ actions:
     meantToDo: "synthesize a fresh fingerprint store from the curl_cffi templates (and optionally merge an upstream store) so fingerprints vary by country, browser and device"
     entry: src/app/main.blood -> do_fingerprints
     run: "traffickit fingerprints --synth --seed {seed} --count {count}"
-    writes: data/fingerprints.json
+    writes: data/traffickit.db (SQLite tables fingerprints, runs)
     tablesTouched: [fingerprints, runs]
     constraints:
       deterministicSeeds: true
@@ -234,8 +255,8 @@ actions:
     meantToDo: "build a seeded crawl plan: pages in random order, one UAP profile per visit, country-matched Google referrer and landing markers, and visit times spread over hours by keyed BLAKE3 pacing"
     entry: src/app/main.blood -> do_plan, src/traffic/traffic.blood
     run: "traffickit plan {target} --sitemap {file} --count {count} --country {country} --hours {hours} --seed {seed} --out {out}"
-    writes: data/plan.example.json (or --out path)
-    tablesTouched: [plans, pages, referrers, visits]
+    writes: data/traffickit.db (SQLite tables plans, pages, referrers, visits, profiles, runs); --out FILE is an optional JSON export
+    tablesTouched: [plans, pages, referrers, visits, profiles, runs]
     constraints:
       deterministicForSeed: true
       singleTargetHost: true

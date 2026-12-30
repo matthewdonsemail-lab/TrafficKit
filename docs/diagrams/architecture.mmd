@@ -1,6 +1,6 @@
 flowchart TD
   T[Target site] -->|sitemap.xml or saved HTML| P[crawl: pages, same host, no assets]
-  D[(data/fingerprints.json)] -->|scope by country / browser / device| F[fingerprint: pool + counts]
+  D[(data/traffickit.db: SQLite)] -->|sql.Row structs: scope by country / browser / device| F[fingerprint: pool + counts]
   TPL[fingerprint.catalog: curl_cffi templates] -->|synth seed| D
   GH[GitHub Actions: fingerprints.yml every 5 min] -->|blood run synth + optional merge| D
   P --> TR[traffic.build_plan]
@@ -9,9 +9,9 @@ flowchart TD
   R[referrer: Google search URL + utm markers] --> TR
   PA[pacing: keyed BLAKE3 slots over hours] --> TR
   C[crawl.shuffle: random page order per cycle] --> TR
-  TR --> PLAN[Plan JSON: visits with at, page, landing, referer, profile]
-  PLAN -->|crawl --live| H[http.browser: headers + TLS/H2 identity]
+  TR --> PLAN[SQLite rows: plans, pages, referrers, visits, profiles, runs]
+  PLAN -->|crawl plan id or latest| H[http.browser: headers + TLS/H2 identity]
   H --> NET[Blood pkg/http client: GET same-host pages]
-  NET --> V[(visits / runs)]
+  NET --> V[(visits / runs updated in data/traffickit.db)]
   TLS[tls: ClientHello + JA3/JA4] --> H
-  H2[h2: preface, SETTINGS, PRIORITY, headers] --> H
+  H2[h2: preface, SETTINGS, HPACK policy encoder] --> H

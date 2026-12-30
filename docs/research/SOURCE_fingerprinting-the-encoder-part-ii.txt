@@ -1,0 +1,285 @@
+Fingerprinting the Encoder - Part II – The Interpreter
+The Interpreter
+Home Blog
+Fingerprinting the Encoder - Part II
+26 Dec, 2026
+The last post ended with me stating that there was more to the rabbit hole, and there is. I wasn't entirely sure if the discrepancies in HPACK policies between browsers was well documented or not. Most of my searches turned up nothing, but I did find an issue reported on a separate fhttp fork talking about what I found in The Fingerprint You Didn't Choose. I originally thought this was just a fhttp bug, but the question I asked last post led me down this seemingly endless rabbit hole. It's not just a bug in a library, each browser engine implements the HPACK policies differently, which in turn lets you fingerprint said policies. More on this PR later, as it has a finding I didn't see.
+I made a correction in the last post, and as you'll see in this one there are several more. My last post was built out of captures I took by hand against a server that did the minimum. It was enough to find the shape of the thing, but it wasn't enough to be sure of any particular number. This time I've built it properly, and there's 73 capture files, 13 client configurations, six different encoders and everything is replayable offline so I can go back and check a claim instead of trusting a note I made at the time half asleep.
+As I stated earlier, somebody did get to part of this before I did. PR, posted on 7 December 2026, two weeks before my post went up, in a different fork instead of the main repo which is why I never found it earlier. It fixes the :path index from the same QUICHE source I was reading. Unlike my statement in The Fingerprint You Didn't Choose, they didn't call it a bug. They called it a mismatch and said both encodings are valid HPACK, which is correct.
+What I'd add is the half they weren't looking for. The PR is Chrome only, so it doesn't say that index 5 is what real Firefox sends on a sub path, or that the pair across two paths is a combination no single engine produces.
+Before the corrections to do with the fingerprint, in The Fingerprint You Didn't Choose, I said that no library exposes it as an option. This is wrong. I went looking for another client that does expose it as an option, and I did find one that replicates each vector in the fingerprint. Later through the post, you'll see two other new axes, that are not apart of the fingerprint itself, caught it. Though, the most popular ones I've tested like fhttp and curl, these do not expose it as an option.
+Correction one. Position 5 needs three states
+This was the probe I had to go back and fix in the last post. The probe was x-server-huff: {}{}{}{}{}{}. Twelve bytes raw, twenty two Huffman coded, since { codes to fifteen bits and } to fourteen, so compressing it makes it nearly twice the size. What I'd captured before didn't have a value where Huffman lost. Firefox compresses it anyways, so Gecko is not equal or shorter, it is always compress, and it hasn't emitted a raw literal across every capture I've taken.
+A tie sent raw proves strictly shorter, since the other two policies would have both compressed it. A tie sent compressed could either be equal or shorter, or always. Chromium, WebKit and fhttp already showed themselves at s just by sending ties raw.
+Which leaves e (equal or shorter) with nobody in it, so if you can find one that is, I'd love to see it.
+Correction two. The table size component is observer dependent
+In the last post, I said multiple times that JA3 is hashing something that moved. Ironically, this ended with a component that moves when I change my own server config. Chrome is _8192 against a server advertising 8192 and _65536 against one advertising 65536, and nothing about Chrome changed.
+The fix is the same one the rest of the vector already uses. Instead of recording the number, record what the client did with the offer. There are only three answers to that.
+client
+@8192
+@65536
+Chromium, Gecko, httpx
+8192
+65536
+takes the offer
+nghttp2, curl_cffi, Go
+4096
+4096
+caps at its own default
+fhttp
+none
+none
+never signals
+In the fingerprint string each of those becomes a single character in the slot the number used to sit in, t for takes, c for caps and n for never signals.
+WebKit capped at 4096 against my 8192, which is consistent with the second row, but I haven't offered it 65536 so I'm not classifying it yet. That's the asterisk in the table further down.
+Correction three. Position 4 was right to be there
+The last post kept position 4 even though nothing varied on it. The argument I had was that a client which did index :path would be instantly anomalous, so the position was worth keeping open. Turns out two clients do; httpx indexes it outright at incr idx=4, and Go's net/http does too at incr idx=5 which is what unpatched fhttp was doing the whole time. So a position with no observed variance did earn its place, and I'm noting this because I wasn't entirely sure it would.
+Where that leaves the vectors
+Three corrections in, so here's where they actually stand before I start adding to them.
+client
+vector
+table
+cookie <20B
+Chromium 159
+ifnnspn
+takes
+indexes
+Gecko 159
+llynapy
+takes
+never, threshold exactly 20
+WebKit iOS 27
+ifynsny
+caps*
+never, threshold exactly 20
+Node 22 (nghttp2)
+ifynsny
+caps
+never, same 20
+curl_cffi chrome154
+ifynspy
+caps
+never
+httpx 0.28.1
+ifyyany
+takes
+never
+Go 1.24 net/http
+ilyysnn
+caps
+indexes
+fhttp patched
+ilynspn
+never
+indexes
+That's 13 client configurations across six separate encoders. QUICHE, necko, Apple's CFNetwork, nghttp2, Go's x/net and Python's hpack. CFNetwork rather than WebKit, because Safari's HTTP/2 goes through Apple's networking stack and not through WebKit itself, which matters later. Edge and Brave were confirmations. The four curl_cffi profiles turned out to be one encoder across each preset.
+profile
+measured
+claims to be
+wrong at
+chrome154
+ifynspy
+Chromium ifnnspn
+positions 3, 7, table
+firefox160
+ifynspy
+Gecko llynapy
+positions 1, 2, 5, table
+edge101
+ifynspy
+Chromium
+positions 3, 7, table
+safari270_ios
+ifynsny
+WebKit ifynsny
+nothing
+Switching the profile changes one character, position 6. Three profiles claiming three different browsers produce one identical vector because positions 1-5 and 7 belong to nghttp2 and a profile cannot reach them. The Safari profile passes only because nghttp2 happens to agree with WebKit.
+One thing to notice and then ignore for now, Node and Safari are identical in the vectors table, I'll come back to that later on.
+The new axes
+Building the server properly turned up four positions I hadn't been looking for.
+Indexing size bound
+Entry size in HPACK is the name plus the value plus 32 bytes of overhead. I bisected the bound to the byte for the six below, then moved the table size and bisected again to find out whether the number was fixed or a ratio.
+client
+bound
+verified
+Chromium 159
+none
+indexes a 10,000 byte value into an 8192 table
+Gecko 159
+<= maxSize / 2
+4096 incr / 4097 without. Scales at 65536
+nghttp2
+<= 3/4 x maxSize
+3072/3073 at 4096. 1536/1537 at 2048
+WebKit iOS 27
+<= 3/4 x maxSize
+3072 incr / 3073 without
+fhttp patched
+<= maxSize
+4096 incr / 4097 without, its own 4096
+httpx
+none
+indexed a 10,037 byte entry
+Every bound is a ratio of the client's own table. Gecko refuses anything larger than half, nghttp2 and WebKit draw the line at three quarters, and fhttp sits at the whole table, indexing whatever fits and declining whatever doesn't, which is the bare minimum the RFC asks for and no policy on top. Chromium and httpx have no bound at all, and Chromium will index a 10,000 byte value into an 8,192 byte table. The nghttp2 row covers curl_cffi too, since every one of its presets is the same encoder underneath.
+Go's net/http is the one still missing. I never ran the ladder against it, so all I have is a floor off the ordinary probe.
+This is a better component than the table size number it replaces, because it doesn't move when I change my server. The client's answer is the same ratio whatever I advertise, which is what hashing the policy instead of the observation was supposed to mean in the first place.
+DATA frame size
+The server advertises MAX_FRAME_SIZE = 1048576 and the client uploads 400 KB, on a connection that has already carried a request. That last part turned out to matter and there's a paragraph on it below.
+client
+modal DATA length
+class
+Chromium 159
+16375
+fixed cap below the default
+WebKit iOS 27
+16374
+fixed cap below the default
+Gecko 159
+16000 (round decimal)
+fixed cap below the default
+Node / nghttp2
+16384
+sits on the default
+curl_cffi chrome154
+16384
+sits on the default
+Go net/http
+400000, one frame
+honours what we advertise
+httpx 0.28.1
+400000, one frame
+honours what we advertise
+Four different values. Chromium caps at 16375, WebKit at 16374, Gecko at a round decimal 16000, and nghttp2 just sits on the 16384 default. Go and httpx both honour whatever I advertise and send the whole 400 KB in one frame.
+Now the part I had wrong the first time. A client only honours our MAX_FRAME_SIZE once our SETTINGS have actually been processed, so an upload sent as the very first request on a connection reads as the 16384 default no matter what that client would otherwise do. httpx is the clearest case. Cold it opens at 16384 and then switches to 334465 part way through the body as the settings land, warm it sends the whole 400 KB in one frame. Same client, same server, same advertisement, and the only difference is whether anything had been sent on that connection yet.
+A fixed cap and sitting on the default are both stable, and I offered nghttp2 a megabyte to be sure of the second one. Honouring the advertisement is the class that only shows up warm, so read nothing into it off a cold connection. The Node and WebKit split further down is safe either way, because neither side of it moves.
+The 16375 was not my finding. It was first reported in the same PR from earlier, which sets Transport.MaxDataFrameSize = 16375 and describes it as 16384 minus the nine byte frame header. What I've added is a reproduction against a one MB advertisement, establishing that the behaviour is unconditional rather than merely inferred, along with measurements from the other three engines. Though, they identified the behaviour, I've established what it can distinguish.
+There is a detail here I can't explain. WebKit's HEADERS payload is 16384 and its DATA payload is 16374. Chromium's HEADERS is 16374 and its DATA is 16375. The two engines budget the two frame types in opposite directions, and I don't know why.
+Cookie crumb threshold
+Gecko, WebKit, Python's h2 and nghttp2 all refuse to index a cookie crumb below a length threshold, and the threshold is exactly twenty bytes. Chromium, Go and fhttp have no threshold at all and index every crumb regardless.
+A short crumb goes out as Never Indexed, the same 0x10 representation as axis 7, not as an ordinary literal without indexing. They aren't just declining to table it, they're marking it so nothing downstream tables it either.
+Four implementations landing on the same constant usually means they aren't independent, and in this case you can go and read the dependency. Gecko has it in Http2Compression.cpp as cookie.Length() < 20, with a comment saying exactly that. nghttp2 has it in deflate_nv, alongside the authorization rule. Python's is the one that settles it, and it isn't in hpack at all, it's a layer up in h2/utilities.py, where the docstring above the check says the rules are "inspired by Firefox and nghttp2". So the constant isn't convergence, it's one implementation copying two others and saying so. WebKit is the one I can't read, because the stack doing this is CFNetwork and that isn't open, so it's both the only one of the four that could still be independent and the only one I have no way of settling.
+Reading those three also answered something I'd left open about axis 7, since short cookie crumbs and authorization go through the same code in all of them. Gecko protects authorization and nothing else, as a literal name comparison rather than a category. nghttp2 stops there too, and I know that from the wire rather than the source, because curl_cffi indexes proxy-authorization outright, twice, and then reuses the entry. Python's h2 is the only one of the three that reaches further, adding proxy-authorization in its _SECURE_HEADERS set, which you can watch httpx do. Which is a little funny, because the docstring crediting Firefox and nghttp2 sits directly above a rule that neither of them has. I've only ever tested WebKit on authorization itself.
+Header block split
+With about 40 KB of poorly compressible headers and the default frame size, every client fills the payload to 16384 and splits there, except Chromium which stops at 16374, and three that overshoot it entirely.
+RFC 9113 4.2 defines MAX_FRAME_SIZE as the payload size, so filling it is the correct thing to do. Chromium stopping ten bytes short of it is odd, but it's legal. The three that go over aren't, and there's a section on them below.
+Making Chrome wipe its own table
+RFC 7541 4.4 says that an attempt to add an entry larger than the table empties the table. Chromium has no size bound, so it tries anyways. Get it to send a header big enough and it will index it, and its own encoder table does exactly what the RFC says and empties. I confirmed it on the wire, the entries it was holding before the oversized header are gone afterwards. It doesn't empty in one clean step though, and there's a measurement further down that shows what it does instead.
+You can do that to Chrome whenever you like, but you can't do it to Firefox because Gecko's half the table bound means it never attempts the insert. There is a cheaper version that doesn't need a large header at all. Send HEADER_TABLE_SIZE = 0 and watch the second request.
+client
+req 1
+req 2+
+Chromium 159
+incr=14
+incr=16, every request, forever
+Gecko 159
+incr=12
+incr=0, all without
+nghttp2
+incr=16
+incr=0, all without
+Request one indexes normally in all three cases because it goes out before our SETTINGS have been processed, the same cold connection effect as the frame sizes above. Request two onward is the behaviour to read.
+Gecko and nghttp2 stop indexing. Chromium carries on emitting incremental indexing representations into a table it has been told holds nothing, so every entry it inserts removes itself.
+To be clear about what exactly this is, it costs compression efficiency on that connection and nothing else. It is not an attack and I wouldn't write it up as one.
+The Node/WebKit collision
+After the last post, I went ahead and tested what Node's policy looked like, and it wasn't what I was hoping for. The two came out the exact same. Node's http2 and Safari on iOS produce the same seven positions, the same answer to the table size I offered, the same cookie threshold and the same never indexed scope.
+I tried five different candidates to break them apart and all five failed for the same reason, which is that nghttp2 and WebKit agree on the policy. There was literally nothing to find.
+What broke it was DATA frame size. WebKit sends 16374 and nghttp2 sends 16384.
+WebKit
+Node
+seven axes
+ifynsny
+ifynsny
+table response
+caps*
+caps
+cookie threshold
+20
+20
+never-indexed scope
+authorization*
+authorization
+indexing ratio
+3/4 x maxSize
+3/4 x maxSize
+header-block split
+fills to 16384
+fills to 16384
+DATA frame size
+16374
+16384
+Both asterisks mean the same thing, agreement verified at a single point. I never offered WebKit 65536, and I've only ever tested its never indexed scope on authorization, which I can't fix with this server because browsers won't let a script set proxy-authorization. If it turns out to differ on either, DATA frame size isn't the only thing holding these two apart.
+So it was a missing axis instead of a limit on resolution, which is the better of the two answers. But the axis that was missing is a framing policy, not a representation policy. To separate those two, the fingerprint has to reach outside HPACK, and that is a constraint on calling it an "encoder" fingerprint.
+The session layer separates them easily, for what it's worth. Node sends an empty SETTINGS frame where Safari sends four, and Safari sends a priority: header. That's an easier answer, but it isn't the one I was looking for.
+The same collision, on purpose
+The Node/WebKit collision was by accident, two engines happened to agree and nothing was trying to make that happen, but this one is deliberate.
+After the last post, I went looking for a TLS client that exposes representation as an option, since I'd said in the last post nothing did. I found one, and rather than read its source and take its word for it, I ran it through the server under three different profiles.
+profile
+measured
+the engine it claims
+chrome
+h2e1_ifnnspn_t
+Chromium h2e1_ifnnspn_t
+firefox
+h2e1_llynapy_t
+Gecko h2e1_llynapy_t
+safari
+h2e1_ifynsny_c
+WebKit h2e1_ifynsny_c
+All seven positions matched exactly. The cookie crumb threshold is also right in both directions, three bytes never indexed and twenty indexed. The DATA frame cap is right per profile as well, 16375 for Chromium, 16000 for Gecko and 16374 for WebKit, which is the byte that broke the Node collision. It gets Gecko's always compress, which I had wrong until correction one of this post, and it gets WebKit's 16374 which I'd only just found.
+Then the budget axes caught it, though not every axis on every profile, which is quite interesting.
+profile
+indexing size bound
+header block split
+chrome
+matches, Chromium has no bound either
+16389, five over the limit
+firefox
+none, against Gecko's half
+16389, five over the limit
+safari
+none, against WebKit's three quarters
+matches at 16384
+real Gecko    h2e1_llynapy_t   ix=0.50...0.50   hs=16384
+the client    h2e1_llynapy_t   ix=none          hs=16389 OVER-LIMIT(+5)
+No single axis catches all three. The bound passes Chrome because Chromium has no bound, and the split passes Safari because that profile sets no PRIORITY flag, so it has no five byte field to misbudget.
+The bound isn't modelled at all. Every profile indexes everything it's offered, up to a 10,037 byte entry going into an 8192 byte table, when real Gecko refuses above half and WebKit above three quarters. The chrome profile is correct here, though I can't tell from the wire whether that's a decision or just nothing to copy.
+The header block split is wrong on two of the three, and it isn't a fingerprint mismatch, it's an invalid frame. RFC 9113 4.2 defines MAX_FRAME_SIZE as the payload size, so a 16389 byte payload is five bytes over the 16384 default, and a strict peer is entitled to answer FRAME_SIZE_ERROR. The cause is in the arithmetic, budget the HPACK block at 16384, then prepend the five byte priority field, and the payload lands at 16389. Real Gecko reserves those five inside the budget and writes exactly 16384. The Safari profile escapes it, only because it sets no PRIORITY flag, so there's no field there to misbudget.
+I've since run a second client built the same way, and it makes the same mistake on the same two profiles. I took that to mean the spec invites it, two people arriving at the same wrong arithmetic independently. It isn't that.
+client
+sets PRIORITY
+split payload
+Chromium 159
+yes
+16374
+Gecko 159
+yes
+16384
+curl_cffi chrome154
+yes
+16384
+fhttp patched
+yes
+16389, over by 5
+both mimics
+yes
+16389, over by 5
+Gecko sets the flag and writes exactly 16384, and so does curl_cffi, so it isn't a trap for everyone who sends a priority field. Patched fhttp overruns by the same five bytes and both of these clients are built on it, so it's one upstream transport budgeting the block at MAX_FRAME_SIZE and then prepending the priority field. Inherited twice, not invented twice, and raw fhttp, meaning the library on its own without any of tls-client's configuration, escapes only because it sets no priority flag in the first place. One fix upstream clears all three, so unlike the representation policies this one has a shelf life.
+There is a second way to catch the Chrome profile. RFC 7541 4.4 says an oversized insert empties the table, but not when.
+real Chromium    the client
+warm          refs=15  i=0     refs=14  i=0
+oversized     refs=4   i=12    refs=14  i=1
+after         refs=11  i=4     refs=0   i=14
+Chromium is already evicting while it encodes that request, so entries it would have referenced are gone before it reaches them, and it never fully empties. The client encodes the block warm and empties everything afterwards. httpx does the same, so it's one bit rather than a scale, and it means anything for a client that attempts the insert at all. It's free if you're already sending an oversized header though, and it's the only other thing separating the Chrome profile from Chromium.
+The positions did the job I built them for. Three profiles, three engine families and each one was identified correctly. What they can't do alone is separate a real engine from a faithful reproduction of one, which is a different question to the one I was asking when I wrote them.
+Neither axis that caught this is a position in the vector and I'm leaving it that way, because they're numbers rather than choices from a small fixed set and a ratio of 0.50 doesn't compress into one character without losing the precision that made it useful. But if you're going to use any of this as a detection signal, the budget axes are not optional. The vector tells you which engine family a client belongs to, the budgets tell you whether it actually is one.
+What I rejected, and the pattern in those rejections
+There was seven things I tested and left alone; dynamic entry reuse on a repeated method, Huffman on the header name, the RFC 7541 4.2 size update protocol, Huffman padding, cookie crumbling, GREASE in SETTINGS, and the PADDED flag.
+Padding and GREASE are pure anomaly detectors. No client has sent either, so one that does is instantly odd, but neither separates anything that exists today. And name Huffman failed because it tracks each client's value policy exactly, the same EmitString doing both, which is a finding about how the encoders are built.
+The pattern across the seven is the thing I want to leave you with. Two of them are behaviour the RFC mandates, and everyone implements those correctly. The other five are optional and failed anyway. Every axis that discriminates is optional, but not every optional behaviour discriminates. Optional is where you look, not what you find.
+It's not a coincidence, and it is the reason this layer fingerprints at all. It also gives you a method for finding the next one, read the spec for the word MAY. That only finds you the policy differences though. What actually caught both mimics was a payload five bytes over a limit the spec calls mandatory, and no amount of reading for MAY would have turned that up. The MUSTs are worth checking too. They just don't last, because a MUST that's broken is a bug and somebody eventually fixes it.
+I said at the end of the last post that I'd write a follow up if I found anything worth adding. This is it, and the summary is that building a server properly found two errors in what I'd already published, vindicated a position I wasn't sure deserved to be there, and turned up four new axes I hadn't thought to look for. I'm also going to release the server on GitHub so anybody who wants to probe around themselves has the ability to do so. It'll also be the place I update the fingerprint with any findings I've come across.
+Because this layer is quite deep, and there isn't really any public documentation on it, there'll probably be even more corrections to my series, so don't take my findings at face value. That isn't to say the policies don't change between engines, because they do, but I do encourage you to check my findings if you're planning to use this in real bot mitigation. What's still open is whether WebKit takes a 65536 table, non minimal integer encoding, and how the engines evict under pressure.
+My DMs are always open, so if you find anything that contradicts my design or my claims, or you just want to say hello, please feel free to message me.
+This is the last post of the transport series. I've decided not to do the JA4 post as it will recite common knowledge among intermediate automators.
+Toast this post
+Powered by Bear ʕ•ᴥ•ʔ

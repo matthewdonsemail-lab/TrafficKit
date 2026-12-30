@@ -14,8 +14,35 @@ priv fn header(name: str, value: str) -> traffickit.http.Header {
     traffickit.http.Header { name: name.clone(), value: value.clone() }
 }
 
-/// Headers in the browser's order, with values from the fingerprint and profile.
-pub fn browser_headers(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.profile.UserAgentProfile, host: str, path: str, referer: str) -> Vec<traffickit.http.Header> {
+/// Leading decimal digits of a version string (e.g. "154" -> 154, "160.0" -> 160).
+priv fn leading_number(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 { break }
+        n = n * 10 + (b - 48).to_u64()
+    }
+    n
+}
+
+/// `accept-encoding` that matches the browser version: zstd arrived in Chromium 123,
+/// Gecko 126 and WebKit 17.4 (catalog Safari 27 is stored as 270); older versions do not
+/// advertise it. Curl_cffi sends zstd on every preset, which is wrong for old profiles.
+pub fn accept_encoding_for(fp: traffickit.fingerprint.Fingerprint) -> str {
+    let v = leading_number(fp.version.clone())
+    let zstd = if fp.browser == "firefox" { v >= 126 }
+        else if fp.browser == "safari" { v >= 174 }
+        else { v >= 123 }
+    if zstd { "gzip, deflate, br, zstd" } else { "gzip, deflate, br" }
+}
+
+/// HTTP/2 forbids connection-specific fields (RFC 9113 8.2.2); `te: trailers` is the only
+/// exception and browser_headers never adds it. Names here follow the lowercase catalog.
+priv fn h2_forbidden(name: str) -> bool {
+    name == "connection" || name == "keep-alive" || name == "proxy-connection" || name == "transfer-encoding" || name == "upgrade" || name == "host"
+}
+
+priv fn browser_headers_site(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.profile.UserAgentProfile, host: str, path: str, referer: str, site: str) -> Vec<traffickit.http.Header> {
     let out: Vec<traffickit.http.Header> = []
     let _ = uap
     let _ = host
@@ -36,11 +63,11 @@ pub fn browser_headers(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.p
         } else if name == "accept-language" {
             out.push(header(name, fp.accept_language.clone()))
         } else if name == "accept-encoding" {
-            out.push(header(name, "gzip, deflate, br, zstd"))
+            out.push(header(name, accept_encoding_for(fp.clone())))
         } else if name == "referer" {
             if !referer.is_empty() { out.push(header(name, referer.clone())) }
         } else if name == "sec-fetch-site" {
-            if referer.is_empty() { out.push(header(name, "none")) } else { out.push(header(name, "cross-site")) }
+            if referer.is_empty() { out.push(header(name, "none")) } else { out.push(header(name, site.clone())) }
         } else if name == "sec-fetch-mode" {
             out.push(header(name, "navigate"))
         } else if name == "sec-fetch-user" {
@@ -56,7 +83,18 @@ pub fn browser_headers(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.p
     out
 }
 
-/// Convert headers to HTTP/2 `:method`, `:authority`, `:path`, `:scheme` and the header list.
+/// Headers for a top-level navigation from the referrer (Google search or direct).
+pub fn browser_headers(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.profile.UserAgentProfile, host: str, path: str, referer: str) -> Vec<traffickit.http.Header> {
+    browser_headers_site(fp, uap, host, path, referer, "cross-site")
+}
+
+/// Headers for a same-origin navigation inside one visit/session.
+pub fn browser_headers_follow(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.profile.UserAgentProfile, host: str, path: str, referer: str) -> Vec<traffickit.http.Header> {
+    browser_headers_site(fp, uap, host, path, referer, "same-origin")
+}
+
+/// Convert headers to HTTP/2 pseudo-headers and the header list, in Chromium order
+/// (`:method`, `:authority`, `:path`, `:scheme`).
 pub fn h2_headers(method: str, host: str, path: str, headers: Vec<traffickit.http.Header>) -> Vec<traffickit.h2.Header> {
     let out: Vec<traffickit.h2.Header> = []
     out.push(traffickit.h2.Header { name: ":method", value: method.clone() })
@@ -64,7 +102,42 @@ pub fn h2_headers(method: str, host: str, path: str, headers: Vec<traffickit.htt
     out.push(traffickit.h2.Header { name: ":path", value: path.clone() })
     out.push(traffickit.h2.Header { name: ":scheme", value: "https" })
     for h in headers {
-        out.push(traffickit.h2.Header { name: h.name.clone(), value: h.value.clone() })
+        if !h2_forbidden(h.name.clone()) {
+            out.push(traffickit.h2.Header { name: h.name.clone(), value: h.value.clone() })
+        }
+    }
+    out
+}
+
+/// Convert headers to HTTP/2 pseudo-headers in the order the browser engine sends
+/// them: Chromium `m,a,s,p`, Gecko `m,p,a,s`, WebKit `m,s,a,p`. The order separates
+/// the three browser families and is covered by the Akamai HTTP/2 fingerprint.
+pub fn h2_headers_for(browser: str, method: str, host: str, path: str, headers: Vec<traffickit.http.Header>) -> Vec<traffickit.h2.Header> {
+    let out: Vec<traffickit.h2.Header> = []
+    let m = traffickit.h2.Header { name: ":method", value: method.clone() }
+    let a = traffickit.h2.Header { name: ":authority", value: host.clone() }
+    let s = traffickit.h2.Header { name: ":scheme", value: "https" }
+    let p = traffickit.h2.Header { name: ":path", value: path.clone() }
+    if browser == "firefox" {
+        out.push(m.clone())
+        out.push(p.clone())
+        out.push(a.clone())
+        out.push(s.clone())
+    } else if browser == "safari" {
+        out.push(m.clone())
+        out.push(s.clone())
+        out.push(a.clone())
+        out.push(p.clone())
+    } else {
+        out.push(m.clone())
+        out.push(a.clone())
+        out.push(s.clone())
+        out.push(p.clone())
+    }
+    for h in headers {
+        if !h2_forbidden(h.name.clone()) {
+            out.push(traffickit.h2.Header { name: h.name.clone(), value: h.value.clone() })
+        }
     }
     out
 }
@@ -95,7 +168,13 @@ pub fn build_request(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.pro
     let path = traffickit.crawl.path_of(target.clone())
     let hs = browser_headers(fp.clone(), uap.clone(), host.clone(), path.clone(), referer.clone())
     let text = request_text(fp.clone(), uap, target.clone(), referer)
-    let pre = traffickit.h2.connection_preface(fp.h2_settings.clone(), fp.h2_window_update, fp.browser == "chrome" || fp.browser == "edge")
+    // Modern browsers send no PRIORITY frames; priority travels as a header and,
+    // for H2, as the PRIORITY flag on HEADERS (a session-layer choice, axis 6 of h2e1).
+    let pre = traffickit.h2.connection_preface(fp.h2_settings.clone(), fp.h2_window_update, false)
+    let pol = traffickit.h2.policy_for_browser(fp.browser.clone())
+    let mut_enc = traffickit.h2.encoder_for(pol.engine.clone(), 4096)
+    let h2h = h2_headers_for(fp.browser.clone(), "GET", host.clone(), path.clone(), hs.clone())
+    let block = traffickit.h2.encode_block(mut mut_enc, h2h)
     traffickit.http.BrowserRequest {
         method: "GET",
         target: target.clone(),
@@ -104,6 +183,8 @@ pub fn build_request(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.pro
         headers: hs,
         http1_text: text,
         http2_preface_hex: traffickit.rng.hex(pre),
+        http2_headers_hex: traffickit.rng.hex(block),
+        hpack_fingerprint: traffickit.h2.fingerprint_string(pol),
     }
 }
 
@@ -122,6 +203,10 @@ test "Chromium headers follow the browser order and include client hints" {
     assert req.http1_text.contains("referer: https://www.google.com/search?q=pricing")
     assert req.http1_text.contains("sec-fetch-site: cross-site")
     assert req.http2_preface_hex.starts_with("505249202a20485454502f322e30")
+    assert req.hpack_fingerprint == "h2e1_ifnnspn_t"
+    // Chromium header block starts with :method GET indexed (0x82), then :authority indexed literally.
+    assert req.http2_headers_hex.starts_with("82")
+    assert req.http2_headers_hex.contains("c0")
 }
 
 test "Firefox headers have no client hints and direct visits carry no Referer" {
@@ -135,4 +220,40 @@ test "Firefox headers have no client hints and direct visits carry no Referer" {
     assert !req.http1_text.contains("sec-ch-ua")
     assert !req.http1_text.contains("referer:")
     assert req.http1_text.contains("sec-fetch-site: none")
+    assert req.hpack_fingerprint == "h2e1_llynapy_t"
+}
+
+test "Safari and Firefox pseudo-header order differ from Chromium" {
+    let none: Vec<traffickit.http.Header> = []
+    let c = h2_headers_for("chrome", "GET", "example.com", "/", none.clone())
+    let f = h2_headers_for("firefox", "GET", "example.com", "/", none.clone())
+    let s = h2_headers_for("safari", "GET", "example.com", "/", none)
+    assert c[0].name == ":method" && c[1].name == ":authority" && c[2].name == ":scheme" && c[3].name == ":path"
+    assert f[0].name == ":method" && f[1].name == ":path" && f[2].name == ":authority" && f[3].name == ":scheme"
+    assert s[0].name == ":method" && s[1].name == ":scheme" && s[2].name == ":authority" && s[3].name == ":path"
+}
+
+test "HTTP/2 header lists drop connection-specific fields and accept-encoding follows the version" {
+    let store = traffickit.fingerprint.synth(1, 12, 10)
+    let chrome = traffickit.fingerprint.filter(store.clone(), traffickit.fingerprint.Scope { country: "", browser: "chrome", device: "" })
+    let edge = traffickit.fingerprint.filter(store.clone(), traffickit.fingerprint.Scope { country: "", browser: "edge", device: "" })
+    let ff = traffickit.fingerprint.filter(store.clone(), traffickit.fingerprint.Scope { country: "", browser: "firefox", device: "" })
+    let sf = traffickit.fingerprint.filter(store, traffickit.fingerprint.Scope { country: "", browser: "safari", device: "" })
+    let fp = chrome[0].clone()
+    let uap = traffickit.profile.derive(fp.clone(), 2)
+    let hs = browser_headers(fp.clone(), uap.clone(), "example.com", "/pricing", "https://www.google.com/search?q=pricing")
+    let hs_conn = hs.clone()
+    hs_conn.push(traffickit.http.Header { name: "connection", value: "keep-alive" })
+    let h2 = h2_headers_for("chrome", "GET", "example.com", "/pricing", hs_conn)
+    for h in h2 {
+        assert h.name != "connection" && h.name != "keep-alive" && h.name != "transfer-encoding" && h.name != "upgrade"
+    }
+    assert accept_encoding_for(chrome[0].clone()) == "gzip, deflate, br, zstd"
+    assert accept_encoding_for(edge[0].clone()) == "gzip, deflate, br"
+    assert accept_encoding_for(ff[0].clone()) == "gzip, deflate, br, zstd"
+    assert accept_encoding_for(sf[0].clone()) == "gzip, deflate, br, zstd"
+    let follow = browser_headers_follow(fp, uap, "example.com", "/about", "https://example.com/pricing")
+    let mut_site = ""
+    for h in follow { if h.name == "sec-fetch-site" { mut_site = h.value.clone() } }
+    assert mut_site == "same-origin"
 }

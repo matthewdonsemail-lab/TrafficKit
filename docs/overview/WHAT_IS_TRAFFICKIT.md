@@ -6,7 +6,8 @@ It is the same kind of project tree as REPOS/CyberGTM (one folder per area, dott
 
 It does five things, all in Blood:
 
-1. **Keeps a fingerprint store.** `data/fingerprints.json` holds browser identities: browser,
+1. **Keeps a fingerprint store.** The SQLite file `data/traffickit.db` (table `fingerprints`,
+   read and written through `sql.Row` Blood structs in `src/store`) holds browser identities: browser,
    engine, OS, device, country/locale/time zone, user agent, client hints, TLS profile name,
    JA3 and JA4-style digests, HTTP/2 settings and header order. Templates come from the
    curl_cffi browser targets vendored in `vendors/curl_cffi`; `fingerprints --synth` makes a
@@ -27,8 +28,10 @@ It does five things, all in Blood:
 
 The Blood variant of curl_cffi lives under `src/tls` and `src/h2`: a TLS 1.3 ClientHello builder
 with per-browser cipher/extension order and GREASE, JA3 and JA4-style digests, an HTTP/2 client
-connection preface (SETTINGS, WINDOW_UPDATE, PRIORITY) and a literal HPACK header encoder.
-The browser header layer is `src/http/browser.blood`.
+connection preface (SETTINGS, WINDOW_UPDATE) and a policy-aware HPACK header encoder that
+follows each engine's representation choices (Chromium, Gecko, WebKit, nghttp2/curl_cffi),
+with RFC 7541 Huffman coding and the h2e1 policy fingerprint. The browser header layer is
+`src/http/browser.blood`. Research: `DOCS/research/SCRAPING_ENTHUSIASTS.md`.
 
 ## What is real today and what is not
 

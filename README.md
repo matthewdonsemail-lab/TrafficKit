@@ -8,8 +8,10 @@ a fingerprint store, derives User Agent Profiles (UAPs), builds browser-faithful
 header identities, turns a site's pages into a random-order plan with Google referrers, and
 spreads the visits over hours with keyed BLAKE3.
 
-It uses **Blood only**: the dependency list is Blood's own `http` package; `vendors/curl_cffi`
-is a reference clone of curl_cffi whose browser targets the Blood code mirrors.
+It uses **Blood only**: the dependency list is Blood's own `http` and `sql` / `sql.sqlite`
+packages; `vendors/curl_cffi` and `vendors/browserforge` are reference clones whose browser
+targets and header rules the Blood code mirrors. State lives in the SQLite file
+`data/traffickit.db`, read and written through `sql.Row` Blood structs (`src/store`).
 
 ## Architecture
 
@@ -21,7 +23,7 @@ same source is shown here as Mermaid blocks (GitHub renders them).
 ```mermaid
 flowchart TD
   T[Target site] -->|sitemap.xml or saved HTML| P[crawl: pages, same host, no assets]
-  D[(data/fingerprints.json)] -->|scope by country / browser / device| F[fingerprint: pool + counts]
+  D[(data/traffickit.db: SQLite)] -->|sql.Row structs: scope by country / browser / device| F[fingerprint: pool + counts]
   TPL[fingerprint.catalog: curl_cffi templates] -->|synth seed| D
   GH[GitHub Actions: fingerprints.yml every 5 min] -->|blood run synth + optional merge| D
   P --> TR[traffic.build_plan]
@@ -30,12 +32,12 @@ flowchart TD
   R[referrer: Google search URL + utm markers] --> TR
   PA[pacing: keyed BLAKE3 slots over hours] --> TR
   C[crawl.shuffle: random page order per cycle] --> TR
-  TR --> PLAN[Plan JSON: visits with at, page, landing, referer, profile]
-  PLAN -->|crawl --live| H[http.browser: headers + TLS/H2 identity]
+  TR --> PLAN[SQLite rows: plans, pages, referrers, visits, profiles, runs]
+  PLAN -->|crawl plan id or latest| H[http.browser: headers + TLS/H2 identity]
   H --> NET[Blood pkg/http client: GET same-host pages]
-  NET --> V[(visits / runs)]
+  NET --> V[(visits / runs updated in data/traffickit.db)]
   TLS[tls: ClientHello + JA3/JA4] --> H
-  H2[h2: preface, SETTINGS, PRIORITY, headers] --> H
+  H2[h2: preface, SETTINGS, HPACK policy encoder] --> H
 ```
 
 `docs/diagrams/visit-lifecycle.mmd`:
@@ -44,23 +46,26 @@ flowchart TD
 sequenceDiagram
   participant OP as Operator / agent
   participant CLI as traffickit (Blood)
-  participant STORE as data/fingerprints.json
+  participant STORE as data/traffickit.db (SQLite)
   participant HTTP as Target site
   OP->>CLI: traffickit plan https://site --sitemap sitemap.xml --count 60 --hours 24 --country GB
-  CLI->>STORE: load + filter fingerprints (country GB)
+  CLI->>STORE: load + filter fingerprints (country GB) via sql.Row structs
   CLI->>CLI: pages = sitemap -> same-host URLs
   CLI->>CLI: profile.derive(fp, seed) -> UAP variation
   CLI->>CLI: referrer.keyword + search_url -> Google referer
   CLI->>CLI: pacing.schedule -> 60 times across 24h (BLAKE3 jitter)
-  CLI->>OP: summary + Plan JSON (dry run)
-  OP->>CLI: traffickit crawl plan.json --live --limit 10
+  CLI->>STORE: save plan, pages, referrers, visits, profiles, run
+  CLI->>OP: summary + plan id (dry run)
+  OP->>CLI: traffickit crawl latest --live --limit 10
+  CLI->>STORE: load plan + visits by id
   loop each visit
     CLI->>STORE: fingerprint by id
     CLI->>CLI: browser_headers -> Chrome/Safari/Firefox order + Sec-Fetch + Sec-CH-UA
     CLI->>HTTP: GET landing with Referer = Google search URL
     HTTP-->>CLI: status
+    CLI->>STORE: mark visit ok/failed with HTTP status
   end
-  CLI->>OP: sent N of M visits
+  CLI->>OP: sent N of M visits; state saved in SQLite
 ```
 
 `docs/diagrams/fingerprint-refresh.mmd`:
@@ -74,7 +79,7 @@ flowchart LR
   D --> E{FINGERPRINT_SOURCE_URL set?}
   E -->|yes| F[traffickit fingerprints --from URL = merge new ids]
   E -->|no| G[keep synthesized store]
-  F --> H[git add data/fingerprints.json]
+  F --> H[git add data/traffickit.db]
   G --> H
   H --> I{changed?}
   I -->|yes| J[commit + push to main]
@@ -85,17 +90,18 @@ flowchart LR
 
 | Area | Blood module | What it does |
 |---|---|---|
-| Fingerprints | `src/fingerprint` | curl_cffi-derived templates, 16-country table, `synth`, `load`/`save`, `filter`, `count_by`, `merged`, `pick` |
+| Fingerprints | `src/fingerprint` | curl_cffi-derived templates, 16-country table, `synth`, `decode_store`/`encode_store` (JSON import/export), `filter`, `count_by`, `merged`, `pick` |
+| Store | `src/store` | SQLite store (`data/traffickit.db`) via `sql.Row` Blood structs: tables `fingerprints`, `profiles`, `plans`, `pages`, `referrers`, `visits`, `runs`; save/load fingerprints and plans, mark visits, record runs |
 | UAP | `src/profile` | Derives per-visitor variation: screen, memory, threads, canvas noise, WebGL, dwell, scroll, session length, bounce |
 | TLS | `src/tls` | Browser TLS profiles (chrome154, chrome152_macos, chrome131_android, edge101, safari270, safari270_ios, firefox160), ClientHello builder, JA3 and JA4-style digests |
-| HTTP/2 | `src/h2` | Client preface, SETTINGS, WINDOW_UPDATE, PRIORITY, frames, literal HPACK header block |
+| HTTP/2 | `src/h2` | Client preface, SETTINGS, WINDOW_UPDATE, frames, RFC 7541 tables, policy-aware HPACK encoder (Chromium, Gecko, WebKit, nghttp2/curl_cffi) and h2e1 fingerprint |
 | Browser headers | `src/http` | Header order, Sec-CH-UA, Sec-Fetch-*, Referer, HTTP/1.1 request text, HTTP/2 header list |
 | Crawl | `src/crawl` | Sitemap and HTML link discovery, same-host filter, asset skip, seeded shuffle |
 | Referrer | `src/referrer` | Country Google domain, search query, Referer, UTM landing markers |
 | Pacing | `src/pacing` | Equal slots over a window of hours with keyed BLAKE3 jitter; gap and span helpers |
 | Traffic | `src/traffic` | `build_plan`, `summarize` |
 | Random | `src/rng` | BLAKE3 keyed derivation, ranges, indexes, hex |
-| App | `src/app` | CLI commands, file and URL merge, plan write, dry/live crawl |
+| App | `src/app` | CLI commands, SQLite-backed store, file and URL merge, plan save (optional JSON export), dry/live crawl by plan id or `latest` |
 | Schema | `schema.yaml`, `src/generated/tools.blood` | Tables, MCP tools, hooks, actions |
 
 ## Build and test
@@ -134,12 +140,16 @@ wrapper finds them, the same way CyberGTM's does:
 .\traffickit.exe pages data/sitemap.example.xml
 .\traffickit.exe pages saved.html --url https://example.com/ --html
 
-# build a plan: pages in random order, Google referrers, paced over hours
+# build a plan: saved to data/traffickit.db (SQLite); prints the plan id
+.\traffickit.exe plan https://example.com --sitemap data/sitemap.example.xml --count 18 --hours 6 --country GB --seed 3
+# optional JSON export of a plan (for reading or old tooling)
 .\traffickit.exe plan https://example.com --sitemap data/sitemap.example.xml --count 18 --hours 6 --country GB --seed 3 --out data/plan.example.json
 
-# dry-run a plan (default); add --live to send GETs through the Blood HTTP client
-.\traffickit.exe crawl data/plan.example.json
-.\traffickit.exe crawl data/plan.example.json --live --limit 5
+# dry-run the newest stored plan (default); add --live to send GETs through the Blood HTTP client
+.\traffickit.exe crawl latest
+.\traffickit.exe crawl latest --live --limit 5
+# or by plan id, e.g. plan-3-1798624529
+.\traffickit.exe crawl plan-3-1798624529
 ```
 
 ## Fingerprints and the GitHub workflow
@@ -147,8 +157,9 @@ wrapper finds them, the same way CyberGTM's does:
 `.github/workflows/fingerprints.yml` runs every 5 minutes (GitHub's shortest schedule) and on
 demand. It installs Blood, builds the binary, runs
 `traffickit fingerprints --synth --seed <run number> --count 24`, optionally merges from the
-repository variable `FINGERPRINT_SOURCE_URL`, and commits `data/fingerprints.json` when it
-changed.
+repository variable `FINGERPRINT_SOURCE_URL`, and commits `data/traffickit.db` when it
+changed. `--from` still reads an upstream FingerprintStore JSON export; the stored rows are
+SQLite.
 
 I searched GitHub for a public store that refreshes browser fingerprints every minute and did
 not find one (GitHub Actions cannot schedule faster than 5 minutes; curl_cffi's own fingerprint
@@ -157,21 +168,31 @@ URL when you have one are in `DOCS/fingerprints/SOURCES.md`.
 
 ## Status (checked on this machine)
 
-- `blood check`, `blood test` (23 tests, including the schema constants test), and
+- `blood check`, `blood test` (34 tests, including the schema constants test, RFC 7541
+  Huffman vectors, the HPACK policy cases and the SQLite store round-trips), and
   `blood build -o traffickit.exe` pass.
-- Ran: `fingerprints --synth`, `fingerprints`, `profile`, `tls`, `pages`, `plan`, and dry-run
-  `crawl` on `data/plan.example.json`. These produced `data/fingerprints.json` and
-  `data/plan.example.json`.
+- Ran: `fingerprints --synth`, `fingerprints --country GB`, `plan`, and dry-run `crawl latest`.
+  They wrote and read `data/traffickit.db` (SQLite: 24 fingerprints, 1 plan, 18 visits,
+  18 profiles, 18 referrers, 6 pages, 3 runs); the old `data/fingerprints.json` and
+  `data/plan.example.json` store files are removed.
 - **Not run:** `crawl --live` (no network request was sent), the GitHub Actions workflow (not
   run on GitHub from here), and the MCP stdio transport (not built yet).
 - **Known gap:** live requests use Blood `pkg/http` with browser headers; the custom TLS
   ClientHello / HTTP/2 preface built in `src/tls` and `src/h2` is not yet wired into the socket
-  layer. `robots.txt` is not checked. Both are stated in `schema.yaml` and the docs.
+  layer. HPACK header blocks are encoded per engine policy but sent as one frame (split and
+  DATA frame caps are stored on `HpackPolicy`, not applied yet). `robots.txt` is not checked.
+  These are stated in `schema.yaml` and the docs.
 
 ## Docs
 
 - `DOCS/overview/WHAT_IS_TRAFFICKIT.md`
+- `DOCS/overview/WORK_LOG.md`
+- `DOCS/overview/SYSTEM_OVERVIEW.md` (system outline: SQLite storage, traffic plan and crawl, HPACK review, issues)
+- `DOCS/overview/COMPLETION_SPEC.md` (work breakdown for issues #1-#4, Vietnam and Example Site; live verification plan)
+- `DOCS/research/BEST_PRACTICES.md` (Scraping Enthusiasts best practices, GitHub library research, vendoring)
+- `docs/issues/` (issue drafts and GitHub research updates)
 - `DOCS/architecture/BLOOD_VARIANT.md`
+- `DOCS/research/SCRAPING_ENTHUSIASTS.md` (HPACK h2e1 policy, UA context, libraries from Scraping Enthusiasts)
 - `DOCS/fingerprints/SOURCES.md`, `DOCS/fingerprints/COUNTRY_SCOPING.md`
 - `DOCS/curl_cffi/PORT_NOTES.md`
 - `DOCS/uap/VARIATION.md`

@@ -77,49 +77,12 @@ pub fn connection_preface(settings: Vec<u64>, window: u64, priorities: bool) -> 
     out
 }
 
-/// The standard HPACK static table index for an exact (name, value) pair, or 0 if none.
-priv fn static_exact(name: str, value: str) -> u64 {
-    if name == ":method" && value == "GET" { return 2 }
-    if name == ":method" && value == "POST" { return 3 }
-    if name == ":path" && value == "/" { return 4 }
-    if name == ":path" && value == "/index.html" { return 5 }
-    if name == ":scheme" && value == "http" { return 6 }
-    if name == ":scheme" && value == "https" { return 7 }
-    if name == "accept-encoding" && value == "gzip, deflate" { return 16 }
-    0
-}
-
-priv fn push_len(mut out: Vec<u8>, len: u64) {
-    if len < 127 {
-        out.push(len.to_u8())
-    } else {
-        out.push(127)
-        let rest = len - 127
-        out.push((rest & 127).to_u8())
-        out.push(((rest >> 7) & 127).to_u8())
-        out.push(((rest >> 14) & 127).to_u8())
-    }
-}
-
-priv fn push_hpack_str(mut out: Vec<u8>, s: str) {
-    push_len(mut out, s.len())
-    for i in 0..s.len() { out.push(s.byte(i)) }
-}
-
-/// Encode request headers as HPACK literals without indexing, in the given order.
+/// Encode request headers as an HPACK block in the given order, with the default
+/// Chromium representation policy. For a specific engine or a connection with several
+/// requests, use `traffickit.h2.encoder_for` and `traffickit.h2.encode_block` directly.
 pub fn encode_headers(headers: Vec<Header>) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for h in headers {
-        let idx = static_exact(h.name.clone(), h.value.clone())
-        if idx > 0 {
-            out.push((0x80 | idx).to_u8())
-        } else {
-            out.push(0)
-            push_hpack_str(mut out, h.name.clone())
-            push_hpack_str(mut out, h.value.clone())
-        }
-    }
-    out
+    let mut_enc = traffickit.h2.encoder_for("chromium", 4096)
+    traffickit.h2.encode_block(mut mut_enc, headers)
 }
 
 /// HEADERS frame (type 0x01) with END_HEADERS and END_STREAM flags.

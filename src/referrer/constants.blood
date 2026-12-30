@@ -1,4 +1,4 @@
-/// Search-query words and campaign markers for the Google referrer builder.
+/// Search-query words for the Google referrer builder.
 namespace traffickit.referrer
 
 /// Query words used when a page path gives no useful words.
@@ -16,6 +16,3 @@ pub fn modifiers() -> Vec<str> {
     for m in mods { out.push(m.clone()) }
     out
 }
-
-/// The markers that show a landing came from Google organic search.
-pub const UTM: str = "utm_source=google&utm_medium=organic&utm_campaign=organic"

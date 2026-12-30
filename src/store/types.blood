@@ -1,0 +1,144 @@
+/// SQLite row structs for the TrafficKit store. Each struct maps 1:1 to a table in
+/// `schema.yaml` and derives `sql.Row` so `sql.query_as` decodes it directly.
+namespace traffickit.store
+
+@derive(sql.Row)
+pub struct FingerprintRow {
+    pub id: str,
+    pub browser: str,
+    pub version: str,
+    pub engine: str,
+    pub os: str,
+    pub device: str,
+    pub country: str,
+    pub locale: str,
+    pub accept_language: str,
+    pub timezone: str,
+    pub user_agent: str,
+    pub platform: str,
+    pub sec_ch_ua: str,
+    pub sec_ch_ua_mobile: str,
+    pub sec_ch_ua_platform: str,
+    pub viewport_w: i64,
+    pub viewport_h: i64,
+    pub tls_profile: str,
+    pub ja3: str,
+    pub ja4: str,
+    /// Comma-separated SETTINGS values, in id order 1..6.
+    pub h2_settings: str,
+    pub h2_window_update: i64,
+    /// Comma-separated header names in browser order.
+    pub header_order: str,
+    pub source: str,
+    pub refreshed_at: i64,
+    pub state: str,
+}
+
+@derive(sql.Row)
+pub struct ProfileRow {
+    pub id: str,
+    pub fingerprint_id: str,
+    pub screen_w: i64,
+    pub screen_h: i64,
+    pub device_memory_gb: i64,
+    pub hardware_concurrency: i64,
+    pub touch_points: i64,
+    pub canvas_noise: i64,
+    pub webgl_vendor: str,
+    pub webgl_renderer: str,
+    pub dwell_min_ms: i64,
+    pub dwell_max_ms: i64,
+    pub scroll_min_pct: i64,
+    pub scroll_max_pct: i64,
+    pub pages_min: i64,
+    pub pages_max: i64,
+    pub bounce_pct: i64,
+    pub referrer_style: str,
+    pub source: str,
+}
+
+@derive(sql.Row)
+pub struct PlanRow {
+    pub id: str,
+    pub target: str,
+    pub host: str,
+    pub generated_at: i64,
+    pub start: i64,
+    pub window_secs: i64,
+    pub seed: i64,
+    pub country: str,
+    pub browser: str,
+    pub visits: i64,
+    pub state: str,
+}
+
+@derive(sql.Row)
+pub struct PageRow {
+    pub id: i64,
+    pub plan_id: str,
+    pub ord: i64,
+    pub url: str,
+    pub path: str,
+}
+
+@derive(sql.Row)
+pub struct ReferrerRow {
+    pub id: i64,
+    pub plan_id: str,
+    pub country: str,
+    pub google_domain: str,
+    pub query: str,
+    pub referer: str,
+    pub landing: str,
+}
+
+@derive(sql.Row)
+pub struct VisitRow {
+    pub seq: i64,
+    pub plan_id: str,
+    pub n: i64,
+    pub at: i64,
+    pub session: str,
+    pub visitor: str,
+    pub page: str,
+    pub landing: str,
+    pub referer: str,
+    pub query: str,
+    pub source: str,
+    pub fingerprint_id: str,
+    pub profile_id: str,
+    pub country: str,
+    pub state: str,
+    pub http_status: i64,
+    pub note: str,
+    pub browser: str,
+    pub os: str,
+    pub device: str,
+    pub user_agent: str,
+    pub tls_profile: str,
+    pub ja3: str,
+    pub ja4: str,
+    pub viewport_w: i64,
+    pub viewport_h: i64,
+    pub screen_w: i64,
+    pub screen_h: i64,
+    pub touch_points: i64,
+    pub canvas_noise: i64,
+    pub dwell_min_ms: i64,
+    pub dwell_max_ms: i64,
+    pub scroll_pct: i64,
+    pub pages_in_session: i64,
+    pub bounce_pct: i64,
+    pub behaviour: str,
+}
+
+@derive(sql.Row)
+pub struct RunRow {
+    pub id: i64,
+    pub kind: str,
+    pub seed: i64,
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub state: str,
+    pub note: str,
+}

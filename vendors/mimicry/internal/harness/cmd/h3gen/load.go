@@ -1,0 +1,391 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/roachadam/mimicry/internal/harness/internal/capture"
+	"github.com/roachadam/mimicry/internal/harness/internal/gaprule"
+	"github.com/roachadam/mimicry/internal/harness/internal/h3gap"
+	"github.com/roachadam/mimicry/internal/harness/internal/quictrace"
+	"github.com/roachadam/mimicry/internal/harness/internal/server"
+	"github.com/roachadam/mimicry/profile"
+)
+
+// localSampleGaps pin connections that differ from the rest of their
+// browser's for timing or state reasons. Keys are conn.at name plus profile
+// field, or an h3-discovery sample, host and "switch" for its switch rule or
+// "raceAfterGoAway" for its dial after the server's close, so a pin applies
+// to every inheriting profile; values say why.
+var localSampleGaps = map[string]string{ //nolint:gosec // pinned capture gaps, not credentials
+	"firefox-158-macos.h3-broken.local-roots: sample 3, QUIC connection 4: loss.cachedRtt":      "Firefox's resumed attempt after the server's close first probed after 306 ms, the initial PTO, where the other two probed after 3 ms from their cached RTT; the same attempt also gave up later (loss.resumed): another path through necko/neqo, cause not captured",
+	"firefox-158-macos.h3-broken.local-roots: sample 3, QUIC connection 4: loss.resumed":        "Firefox closed this resumed attempt 9.2 s in, not 5.0 s; a TCP connection opened at 5.0 s as in the other samples but took a GOAWAY at once, and the held requests waited for the close (see loss.cachedRtt)",
+	"firefox-158-macos.h3-broken.local-roots: sample 2: keepAlive":                              "Firefox's keep-alive PING came 15.25 s after its idle timer restarted, 254 ms late (15.00–15.01 s in the other samples): a timer wake-up, not captured",
+	"firefox-158-macos.h3-early.local-roots: sample 2: earlyData.heldWithFinished pair-post.so": "Firefox's held requests left in the datagram with its Finished in 32 of 36 cases; this one 0.17 ms after it, made 2.8 ms before: when necko hands a held request to neqo against when neqo writes the Finished (thread scheduling, not captured)",
+	"firefox-158-macos.h3-early.local-roots: sample 3: earlyData.heldWithFinished form.so":      "as sample 2's pair-post.so: 1.7 ms after the Finished (a form navigation, made 36 ms before)",
+	"firefox-158-macos.h3-too-early.local-roots: sample 1: earlyData.heldWithFinished post.so":  "as h3-early sample 2's pair-post.so: 18.6 ms after the Finished, made 35 ms before",
+	"firefox-158-macos.h3-too-early.local-roots: sample 2: earlyData.heldWithFinished form.so":  "as h3-early sample 2's pair-post.so: 1.1 ms after the Finished (a form navigation, made 54 ms before)",
+	"firefox-158-windows.h3-broken.local-roots: sample 1, QUIC connection 19: loss.cachedRtt":   "in this sample Firefox on Windows opened 14 QUIC connections beside the page's and closed each 1–5 ms in (H3_NO_ERROR), and its resumed attempt after the server's close probed after 4.6 ms from a cached RTT, as on macOS; the other two (and 5 of 6 further samples, 2026-11-01) first probed 1.7–1.9 s after their first flight: necko/neqo state not captured",
+	"firefox-158-windows.h3-broken.local-roots: sample 1, QUIC connection 19: loss.resumed":     "the same attempt (see loss.cachedRtt) ended silently 4.5 s in, with no TCP connection to the host after the close; the others closed 9.8–10.2 s in (1 of 6 further samples ended silently the same way, one closed at 5.0 s)",
+	"firefox-158-windows.h3-broken.local-roots: sample 1: hold":                                 "the sample of loss.cachedRtt: no TCP connection to the closed host followed the server's close, so nothing held closed1.cs; the other two held it as on macOS",
+	"firefox-158-windows.h3-broken.local-roots: sample 1: keepAlive":                            "Firefox's keep-alive PING came 15.10 s after its idle timer restarted, 97 ms late (15.01 s in the other two; in 6 further samples 15.00–15.39 s, 3 beyond 50 ms): Firefox's timers on Windows wake late, not modelled",
+	"firefox-158-windows.h3-broken.local-roots: sample 3, QUIC connection 4: loss.resumed":      "Firefox closed this resumed attempt 10.2 s in, sample 2's at 9.8 s (6 further samples: 9.8, 9.8, 10.2, 10.3, 5.0 s and one silent): two give-up moments, cause not captured",
+	"firefox-158-windows.h3-download.local-roots: sample 3: credit":                             "one MAX_STREAM_DATA raised the limit by 3,221,633 bytes, 2.4% above 3 MiB, in the sample where Firefox opened and at once closed a QUIC connection beside the page's for each request after the download (7); 1 of 3 further samples raised one by 3.3%: when necko reads, not captured",
+	"safari-26-macos.h3-download: sample 1: credit":                                             "Safari returns stream credit as its application reads (limit = bytes read + 2 MiB), at irregular points: increments 0.81–1.92 MB, median 1.60 MB, on this slower Mac (1 s transfer)",
+	"safari-26-macos.h3-download: sample 2: credit":                                             "Safari returns stream credit as its application reads, at irregular points: increments 0.95–1.32 MB, median 1.05 MB (window / 2)",
+	"safari-26-macos.h3-download: sample 3: credit":                                             "as sample 2: increments 0.90–1.36 MB, median 1.05 MB",
+	"safari-27-macos.h3-download: sample 1: credit":                                             "Safari returns stream credit as its application reads, at irregular points: increments 1.4 KB–2.10 MB, median 0.96 MB (window / 2.2)",
+	"safari-27-macos.h3-download: sample 2: credit":                                             "as sample 1: increments 62 B–2.10 MB, median 0.91 MB",
+	"safari-27-macos.h3-download: sample 3: credit":                                             "as sample 1: increments 63 B–2.10 MB, median 0.98 MB",
+	"chrome-157-ios.h3-broken: sample 2: keepAlive":                                             "the server stopped answering before the 7.5 s PING, so the first PING this check counts came 4069 ms after the last datagram received; the PINGs' cadence is about 2000 ms in all three samples (5.5, 7.6, 9.5, 11.5, 13.5 s), and samples 1 and 3 give 2014 and 2016 ms",
+	"firefox-159-ios.h3-broken: sample 3: before its attempt closed2.cs":                        "closed2.cs reached the server on TCP 1 ms before the QUIC attempt it started, so it measures no wait for QUIC (h3gen would read background mode from it); the other 11 first requests after a GOAWAY or the server's close waited 52-146 ms for QUIC, as the copied race rule says (Chrome on the iPhone: the same, with TCP dialled first once)",
+	// Linux, captured in WSL2 on the Windows PC (2026-11-05).
+	"firefox-158-linux.h3-discovery.local-roots: sample 1, QUIC connection 1: streamsWithFinished":      "the control streams left in the Finished's datagram on this connection, in a later one on the 11 others of the three samples: timing",
+	"firefox-158-linux.h3-broken.local-roots: sample 1, QUIC connection 4: loss.resumed":                "Firefox gave its resumed attempt up 9.3 s in with a 556-byte close; in samples 2 and 3, as in firefox-159-linux's, 5.0 s in with 255 bytes",
+	"firefox-158-linux.h3-too-early.local-roots: sample 2: earlyData.methods GET":                       "Firefox held this one GET for the handshake, so no 425 answered it; the other GETs of h3-early's and h3-too-early's six samples went in 0-RTT",
+	"firefox-158-linux.h3-too-early.local-roots: sample 2: earlyData.heldWithFinished get.so":           "the GET held in this sample alone (see earlyData.methods GET) left after the Finished's datagram",
+	"firefox-162-linux.h3-broken.local-roots: sample 2, QUIC connection 4: loss.resumed":                "Firefox padded its close, 5.0 s in, to 280 bytes, not the 255 of samples 1 and 3; as firefox-159-linux's 600 in one of its samples",
+	"firefox-162-linux.h3-download.local-roots: sample 2: credit":                                       "one MAX_STREAM_DATA raised the limit by 3,210,322 bytes, 2.1% above 3 MiB: as firefox-159-linux's sample 3",
+	"firefox-159-linux.h3-discovery.local-roots: sample 1, QUIC connection 4: resumedAckBeforeFinished": "Firefox's resumed handshake acknowledged the server's Initial before its Finished, the only resumed one in these captures to do so: timing, as Chrome's ackInitial",
+	"chrome-157-linux.h3-page.local-roots: sample 3, QUIC connection 3: streamsWithFinished":            "the connection whose ACK of the server's Initial left before its Finished (ackInitial): its control stream followed in a later datagram (timing)",
+	"chrome-157-linux.h3-streams-blocked.local-roots: sample 2: streamsBlocked.count":                   "17 STREAMS_BLOCKED where the bursts account for 15: Chrome sent the after-raise pair (limits 5 and 6) twice, the frames chrome-156-macos sends after some raises and not others (EVIDENCE.md, quic.streamsBlocked.afterRaise); the rule the bursts give is the other samples'",
+	"firefox-159-linux.h3-early.local-roots: sample 2: earlyData.methods GET":                           "Firefox opened a side connection to the host 3.9 s in (QUIC connection 2: resumed with 0-RTT, no request, closed by Firefox) and on every later connection sent no GET or HEAD in 0-RTT, only OPTIONS; the six samples without it sent GET, HEAD and OPTIONS in 0-RTT, as firefox-159-macos and firefox-159-windows do (side connections' trigger not captured)",
+	"firefox-159-linux.h3-early.local-roots: sample 2: earlyData.methods HEAD":                          "as h3-early.local-roots: sample 2",
+	"firefox-159-linux.h3-early.local-roots: sample 3: earlyData.methods GET":                           "as h3-early.local-roots: sample 2 (its side connection 3.7 s in)",
+	"firefox-159-linux.h3-early.local-roots: sample 3: earlyData.methods HEAD":                          "as h3-early.local-roots: sample 2 (its side connection 3.7 s in)",
+	"firefox-159-linux.h3-too-early.local-roots: sample 1: earlyData.methods GET":                       "as h3-early.local-roots: sample 2 (its side connection 4.0 s in)",
+	"firefox-159-linux.h3-too-early.local-roots: sample 1: earlyData.methods HEAD":                      "as h3-early.local-roots: sample 2 (its side connection 4.0 s in)",
+	"firefox-159-linux.h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so":               "in the sample with the side connection (see earlyData.methods GET), the held requests, GETs and HEADs among them, left in later datagrams than the Finished; in the six samples without it they left with it, as on macOS and Windows",
+	"firefox-159-linux.h3-early.local-roots: sample 2: earlyData.heldWithFinished delete.so":            "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 2: earlyData.heldWithFinished xhr-post.so":          "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 2: earlyData.heldWithFinished pair-get.so":          "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 2: earlyData.heldWithFinished get.so":               "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 2: earlyData.heldWithFinished head.so":              "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 2: earlyData.heldWithFinished form.so":              "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 3: earlyData.heldWithFinished post.so":              "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 3: earlyData.heldWithFinished put.so":               "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 3: earlyData.heldWithFinished delete.so":            "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 3: earlyData.heldWithFinished xhr-post.so":          "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 3: earlyData.heldWithFinished pair-get.so":          "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 3: earlyData.heldWithFinished get.so":               "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 3: earlyData.heldWithFinished head.so":              "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-early.local-roots: sample 3: earlyData.heldWithFinished form.so":              "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-too-early.local-roots: sample 1: earlyData.heldWithFinished put.so":           "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-too-early.local-roots: sample 1: earlyData.heldWithFinished delete.so":        "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-too-early.local-roots: sample 1: earlyData.heldWithFinished xhr-post.so":      "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-too-early.local-roots: sample 1: earlyData.heldWithFinished pair-get.so":      "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-too-early.local-roots: sample 1: earlyData.heldWithFinished get.so":           "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-too-early.local-roots: sample 1: earlyData.heldWithFinished head.so":          "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-too-early.local-roots: sample 1: earlyData.heldWithFinished form.so":          "as h3-early.local-roots: sample 2: earlyData.heldWithFinished put.so",
+	"firefox-159-linux.h3-broken.local-roots: sample 5, QUIC connection 17: loss.resumed":               "as firefox-158-windows's sample 1: in the two samples with Firefox's burst of side connections (15 beside the page's; samples 5 and 6) the resumed attempt after the server's close ended silently, 4.5 and 3.1 s in; the four without the burst closed it 5.0 s in, as on macOS. A first 3-sample capture the same day: 2 burst samples silent, the other closed at 6.1 s",
+	"firefox-159-linux.h3-broken.local-roots: sample 6, QUIC connection 17: loss.resumed":               "as sample 5, QUIC connection 17",
+	"firefox-159-linux.h3-broken.local-roots: sample 5: hold":                                           "the burst's sample (see sample 5, QUIC connection 17: loss.resumed): closed1.cs was not held; the four samples without the burst held it, as firefox-159-macos does (firefox-158-windows's burst sample the same)",
+	"firefox-159-linux.h3-broken.local-roots: sample 6: hold":                                           "as sample 5",
+	"firefox-159-linux.h3-broken.local-roots: sample 2, QUIC connection 4: loss.resumed":                "Firefox closed its 0-RTT attempt 5.0 s in with the same Initial CONNECTION_CLOSE and 0-RTT packets as every other, padded to a 600-byte datagram, not 255: the only such pad in 10 closes on Linux, macOS and Windows, cause not captured",
+	"firefox-159-linux.h3-download.local-roots: sample 2: credit":                                       "Firefox's first MAX_STREAM_DATA raised the 12 MiB initial window by 3,799,643 bytes, 21% above 3 MiB, where samples 1 and 3 raised it by 0.7% and 0.2% above: sent later, after more was read (when necko reads, as firefox-158-windows's sample 3), not captured",
+	"firefox-159-linux.h3-download.local-roots: sample 3: credit":                                       "one MAX_STREAM_DATA raised the limit by 3,218,323 bytes, 2.3% above 3 MiB: as firefox-158-windows's sample 3 (2.4%)",
+	"firefox-159-linux.h3-streams-blocked.local-roots: sample 1: streamsBlocked":                        "in the second burst streams 11 and 12 opened in one packet, behind one STREAMS_BLOCKED 13 and none for 12; in sample 3 they opened 4 ms apart, each in its own packet behind its own STREAMS_BLOCKED (12, then 13), the rule firefox-159-macos and firefox-159-windows show: the two openings packed together, timing",
+	"firefox-159-linux.h3-streams-blocked.local-roots: sample 2: streamsBlocked":                        "as sample 1",
+	// Edge 157 on macOS (2026-11-06).
+	// Edge 157 on Windows (2026-11-06, the PC's Edge policies lifted for the run).
+	// Brave 157 on macOS (2026-11-09, Brave 1.99.55).
+	// Brave 157 on Windows (2026-11-09, Brave 1.99.55).
+	"brave-157-windows.h3-streams-blocked.local-roots: sample 2: streamsBlocked.count": "Brave on Windows sent 16 STREAMS_BLOCKED on this page, 2 more than the bursts' waiting requests account for (14, as in samples 1 and 3): sent again, not captured why",
+	// Brave 157 on Linux (2026-11-09, Brave 1.99.55, WSL).
+	"brave-157-linux.h3-broken.local-roots: sample 1: hold": "Brave opened a second, resumed TCP connection to www.h3-b.test 9.2 s in, 4.0 s after its first, which carried no request until closed1.cs: when the 0-RTT attempt gave up at 53.2 s the fresh attempt raced that open connection, so no new TCP came with it (samples 2 and 3 opened theirs at 53.3 s, with the fresh attempt, as on macOS and Windows); why the early connection opened is not captured",
+	// Chrome 158 on macOS (2026-12-22, 158.0.8127.108, fetched from Google).
+	// Edge 158 on macOS (2026-12-22, 158.0.4370.61, Microsoft's signed dmg, as Homebrew's cask names it).
+	// Brave 158 on macOS (2026-12-22, Brave 1.100.62, Chromium 158.0.8127.108, fetched from GitHub).
+	// Chrome 158 on Windows (2026-12-22, 158.0.8127.108, the Windows PC).
+	// Edge 158 on Windows (2026-12-22, 158.0.4370.61, the Windows PC).
+	// Brave 158 on Windows (2026-12-22, Brave 1.100.62, the Windows PC).
+	// Chrome 159 on macOS (2026-12-12, 159.0.8154.59, fetched from Google).
+	// Edge 159 on macOS (2026-12-12, 159.0.4402.55, fetched from Microsoft).
+	// Brave 159 on macOS (2026-12-12, Brave 1.101.63, fetched from GitHub).
+	// Chrome 159 on Linux (2026-12-22, 159.0.8154.112, Ubuntu 24.04 container on a Linux machine).
+	// Edge 159 on Windows (2026-12-22, 159.0.4402.78, the Windows PC).
+	// Brave 159 on Windows (2026-12-22, Brave 1.101.68, the Windows PC).
+	// Chrome 159 on Windows (2026-12-22, 159.0.8154.113, the Windows PC).
+}
+
+// sampleGaps are localSampleGaps plus the exact pins shared with the e2e
+// tests.
+var sampleGaps = func() map[string]string {
+	gaps := maps.Clone(localSampleGaps)
+	maps.Copy(gaps, h3gap.H3GenPins())
+
+	return gaps
+}()
+
+// conn is one captured QUIC connection.
+type conn struct {
+	// at names it: "<source>.<scenario>[.local-roots]: sample N, QUIC
+	// connection M", source the profile whose capture it is.
+	at string
+	// scenario is "h3-discovery" or "h3-page"; sample counts from 0.
+	scenario string
+	sample   int
+	page     *capture.Page
+	c        *quictrace.Conn
+	resumed  bool
+	// done: the handshake completed (H3 is set).
+	done bool
+	// side: one of Firefox's side connections (capture.SideConnection).
+	side bool
+}
+
+// captureSet is every QUIC connection of a profile's h3 captures, and the
+// pinned gaps used so far.
+type captureSet struct {
+	// name is the profile's, p the profile.
+	name  string
+	p     *profile.Spec
+	conns []*conn
+	// pages are the h3-discovery captures' samples in which some QUIC
+	// connection completed its handshake, with their file's name.
+	discovery []discoveryPage
+	gaps      *gaprule.Set
+}
+
+type discoveryPage struct {
+	at   string
+	page *capture.Page
+}
+
+// load reads the h3 captures p is checked against, as captured: h3gen
+// measures the browser's field encoding, so nothing is rewritten.
+func load(dir string, p *profile.Spec) (*captureSet, error) {
+	files, err := server.H3ProfileCaptures(dir, p)
+	if err != nil {
+		return nil, err
+	}
+
+	set := &captureSet{
+		name: p.Name,
+		p:    p,
+		gaps: gaprule.New(sampleGaps, sampleGapRules),
+	}
+	for _, f := range files {
+		base := strings.TrimSuffix(filepath.Base(f.Path), ".pagetrace.json.gz")
+		scenario := f.Scenario
+
+		pages, err := capture.LoadPages(f.Path)
+		if err != nil {
+			return nil, err
+		}
+
+		for si, page := range pages {
+			anyDone := false
+			for ci, c := range page.QUIC {
+				cn := &conn{
+					at:       fmt.Sprintf("%s: sample %d, QUIC connection %d", base, si+1, ci+1),
+					scenario: scenario,
+					sample:   si,
+					page:     page,
+					c:        c,
+					resumed:  c.Resumed,
+					done:     c.H3 != nil,
+					side:     capture.SideConnection(p, page, c),
+				}
+
+				anyDone = anyDone || cn.done
+				set.conns = append(set.conns, cn)
+			}
+
+			if scenario == "h3-discovery" && anyDone {
+				set.discovery = append(set.discovery, discoveryPage{
+					at:   fmt.Sprintf("%s: sample %d", base, si+1),
+					page: page,
+				})
+			}
+		}
+	}
+
+	return set, nil
+}
+
+// gap reports whether c's difference in feature is pinned, and marks the
+// pin used.
+func (s *captureSet) gap(c *conn, feature string) bool {
+	return s.pinned(c.at + ": " + feature)
+}
+
+// pinned reports whether sampleGaps or a version-independent rule pins
+// key, and marks the pin used.
+func (s *captureSet) pinned(key string) bool {
+	_, ok := s.gaps.Lookup(key)
+
+	return ok
+}
+
+// pinnedExact reports whether an exact sampleGaps pin applies to key,
+// ignoring the version-independent rules.
+func (s *captureSet) pinnedExact(key string) bool {
+	_, ok := s.gaps.LookupExact(key)
+
+	return ok
+}
+
+// unusedGaps fails for the pins of the captures this profile is checked
+// against that no capture showed, and for a version-independent rule whose
+// bound the profile broke.
+func (s *captureSet) unusedGaps() error {
+	errs := make([]error, 0, len(sampleGaps)+len(sampleGapRules))
+
+	for _, key := range s.gaps.UnusedExact(s.pins) {
+		errs = append(errs, fmt.Errorf("sampleGaps pins %q, which no longer appears: remove it", key))
+	}
+
+	errs = append(errs, s.gaps.Violations(s.sources())...)
+
+	slices.SortFunc(errs, func(a, b error) int {
+		return strings.Compare(a.Error(), b.Error())
+	})
+
+	return errors.Join(errs...)
+}
+
+// sources are the profile names whose captures this profile is checked
+// against: its own and every profile it inherits from.
+func (s *captureSet) sources() []string {
+	out := []string{s.name}
+	for _, name := range s.p.CapturesFrom {
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+
+	slices.Sort(out)
+
+	return out
+}
+
+// hasPin reports whether sampleGaps or a rule pins key, without marking it
+// used.
+func (s *captureSet) hasPin(key string) bool {
+	if _, ok := sampleGaps[key]; ok {
+		return true
+	}
+
+	for _, r := range sampleGapRules {
+		if r.Matches(key) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// pins reports whether the sampleGaps key is about a capture the profile
+// is checked against: one of the profile its scenario comes from
+// (capture.Source).
+func (s *captureSet) pins(key string) bool {
+	file, _, _ := strings.Cut(key, ":")
+	for _, name := range append([]string{s.name}, slices.Collect(maps.Values(s.p.CapturesFrom))...) {
+		if !strings.HasPrefix(file, name+".") {
+			continue
+		}
+
+		if sc, ok := capture.ScenarioOf(name, file+".pagetrace.json.gz"); ok && capture.Source(s.p, sc) == name {
+			return true
+		}
+	}
+
+	return false
+}
+
+// done are the connections that completed their handshake.
+func (s *captureSet) done() []*conn {
+	var out []*conn
+	for _, c := range s.conns {
+		if c.done {
+			out = append(out, c)
+		}
+	}
+
+	return out
+}
+
+// packet is one packet with its datagram.
+type packet struct {
+	datagram int
+	d        *quictrace.Datagram
+	p        *quictrace.Packet
+}
+
+// packets lists c's packets in wire order.
+func (c *conn) packets() []packet {
+	var out []packet
+	for di := range c.c.Datagrams {
+		d := &c.c.Datagrams[di]
+		for pi := range d.Packets {
+			out = append(out, packet{
+				datagram: di,
+				d:        d,
+				p:        &d.Packets[pi],
+			})
+		}
+	}
+
+	return out
+}
+
+// hasFrame reports whether p carries a frame of type typ.
+func hasFrame(p *quictrace.Packet, typ string) bool {
+	return slices.ContainsFunc(p.Frames, func(f quictrace.Frame) bool {
+		return f.Type == typ
+	})
+}
+
+// cryptoInitials are c's Initial packets that carry CRYPTO frames: its
+// ClientHello's.
+func (c *conn) cryptoInitials() []packet {
+	var out []packet
+	for _, p := range c.packets() {
+		if p.p.Type == quictrace.PacketInitial && hasFrame(p.p, quictrace.FrameCrypto) {
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+// helloLength is the length of c's ClientHello.
+func (c *conn) helloLength() int {
+	return len(c.c.ClientHelloBytes())
+}
+
+// collector gathers errors, each naming its connection.
+type collector struct {
+	errs []error
+}
+
+func (e *collector) add(c *conn, format string, args ...any) {
+	e.errs = append(e.errs, fmt.Errorf("%s: %s", c.at, fmt.Sprintf(format, args...)))
+}
+
+// addPin adds a refusal that a sampleGaps pin at c.at+": "+feature can
+// suppress, with a ready-to-paste pin line.
+func (e *collector) addPin(c *conn, feature, format string, args ...any) {
+	why := fmt.Sprintf(format, args...)
+
+	e.errs = append(e.errs, fmt.Errorf("%s: %s\n  %s", c.at, why, gaprule.PinLine(c.at+": "+feature, why)))
+}
+
+func (e *collector) err() error {
+	return errors.Join(e.errs...)
+}
+
+// tpID is a transport parameter's profile ID: GREASE for an unnamed
+// reserved one.
+func tpID(tp quictrace.TransportParameter) profile.TransportParameterID {
+	if tp.Grease {
+		return profile.GREASETransportParameter
+	}
+
+	return profile.TransportParameterID(tp.ID)
+}

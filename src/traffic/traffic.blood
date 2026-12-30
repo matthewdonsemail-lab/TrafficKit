@@ -40,21 +40,25 @@ pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint
     let host = traffickit.crawl.host_of(target.clone())
     let pages = clean_pages(pages_in, target.clone(), host.clone())
     let empty: Vec<traffickit.traffic.Visit> = []
+    let no_profiles: Vec<traffickit.profile.UserAgentProfile> = []
+    let plan_id = "plan-${seed}-${now}"
     let pool = shuffled_pool(traffickit.fingerprint.filter(store, scope.clone()), seed)
     if pool.is_empty() || pages.is_empty() || count == 0 {
         return traffickit.traffic.Plan {
-            target: target.clone(), host: host, generated_at: now, start: start, window_secs: window_secs,
-            seed: seed, country: scope.country.clone(), browser: scope.browser.clone(), visits: empty,
+            id: plan_id, target: target.clone(), host: host, generated_at: now, start: start, window_secs: window_secs,
+            seed: seed, country: scope.country.clone(), browser: scope.browser.clone(), visits: empty, profiles: no_profiles,
         }
     }
     let times = traffickit.pacing.schedule(count, start, window_secs, seed)
     let visits: Vec<traffickit.traffic.Visit> = []
+    let profiles: Vec<traffickit.profile.UserAgentProfile> = []
     for i in 0..times.len() {
         let fp = pool[i % pool.len()].clone()
         let cycle_seed = seed + (i / pages.len()) * 7919
         let ordered = traffickit.crawl.shuffle(pages.clone(), cycle_seed)
         let page = ordered[i % ordered.len()].clone()
         let uap = traffickit.profile.derive(fp.clone(), seed + i * 104729)
+        profiles.push(uap.clone())
         let query = traffickit.referrer.keyword(page.clone(), seed + i)
         let referer = traffickit.referrer.search_url(fp.country.clone(), query.clone(), seed + i)
         let landing = traffickit.referrer.organic_landing(page.clone(), seed + i)
@@ -64,6 +68,7 @@ pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint
         let dwell = traffickit.rng.range(seed + i, "traffic.dwell", 0, uap.dwell_min_ms, uap.dwell_max_ms)
         let scroll = traffickit.rng.range(seed + i, "traffic.scroll", 0, uap.scroll_min_pct, uap.scroll_max_pct)
         let pages_seen = traffickit.rng.range(seed + i, "traffic.pages", 0, uap.pages_min, uap.pages_max)
+        let behaviour = traffickit.behaviour.visit_behaviour(seed + i, fp.os.clone(), uap.viewport_w, uap.viewport_h, scroll, dwell)
         visits.push(traffickit.traffic.Visit {
             n: i + 1,
             at: times[i],
@@ -95,11 +100,12 @@ pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint
             scroll_pct: scroll,
             pages_in_session: pages_seen,
             bounce_pct: uap.bounce_pct,
+            behaviour: behaviour,
         })
     }
     traffickit.traffic.Plan {
-        target: target.clone(), host: host, generated_at: now, start: start, window_secs: window_secs,
-        seed: seed, country: scope.country.clone(), browser: scope.browser.clone(), visits: visits,
+        id: plan_id, target: target.clone(), host: host, generated_at: now, start: start, window_secs: window_secs,
+        seed: seed, country: scope.country.clone(), browser: scope.browser.clone(), visits: visits, profiles: profiles,
     }
 }
 
@@ -160,7 +166,7 @@ test "a plan visits every page, varies profiles and marks Google as the source" 
         if !seen_pages.contains(v.page.clone()) { seen_pages.push(v.page.clone()) }
         if !seen_fps.contains(v.fingerprint_id.clone()) { seen_fps.push(v.fingerprint_id.clone()) }
         assert v.source == "google"
-        assert v.landing.contains("utm_source=google")
+        assert v.landing == v.page
         assert v.referer.contains("/search?q=")
         assert v.at >= 1_800_000_000
         assert v.dwell_min_ms >= v.dwell_max_ms - v.dwell_max_ms

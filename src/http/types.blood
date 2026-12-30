@@ -17,4 +17,8 @@ pub struct BrowserRequest {
     pub headers: Vec<Header>,
     pub http1_text: str,
     pub http2_preface_hex: str,
+    /// HPACK header block hex for the request, encoded with the browser's encoder policy.
+    pub http2_headers_hex: str,
+    /// The h2e1 policy fingerprint string for the browser, such as `h2e1_ifnnspn_t`.
+    pub hpack_fingerprint: str,
 }

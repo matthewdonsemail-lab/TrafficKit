@@ -9,7 +9,7 @@ pub enum Cmd {
         @cli.Command(default: "", help: "browser to filter by: chrome, safari, firefox, edge") browser: str,
         @cli.Command(default: "", help: "device to filter by: desktop, mobile, tablet") device: str,
         @cli.Command(help: "write the filtered fingerprints as JSON") json: bool,
-        @cli.Command(help: "make a fresh store from the templates (used by the workflow)") synth: bool,
+        @cli.Command(help: "make a fresh store in SQLite from the templates (used by the workflow)") synth: bool,
         @cli.Command(default: "24", help: "number of fingerprints to synthesize") count: u64,
         @cli.Command(default: "1", help: "synthesis seed") seed: u64,
         @cli.Command(default: "", help: "merge another FingerprintStore from a file path or URL") from: str,
@@ -43,12 +43,12 @@ pub enum Cmd {
         @cli.Command(default: "24", help: "hours to spread the visits over") hours: u64,
         @cli.Command(default: "0", help: "unix start time; 0 uses the current hour") start: i64,
         @cli.Command(default: "1", help: "plan seed") seed: u64,
-        @cli.Command(default: "", help: "write the plan JSON to this file") out: str,
+        @cli.Command(default: "", help: "also export the plan as JSON to this file (optional; the store is SQLite)") out: str,
         @cli.Command(help: "print the summary only") brief: bool,
     },
     @cli.Command(help: "run a saved plan through the Blood HTTP client; dry-run unless --live")
     Crawl {
-        @cli.Command(positional: true) plan: str,
+        @cli.Command(positional: true, help: "plan id in data/traffickit.db, 'latest', or a legacy plan JSON export") plan: str,
         @cli.Command(help: "really send the requests") live: bool,
         @cli.Command(default: "0", help: "send at most this many visits; 0 means all") limit: u64,
     },

@@ -1,0 +1,80 @@
+/// Myuri's seed -> behavioural traits, ported to Blood (`profile.py` + `settings.py`).
+///
+/// Same seed and defaults -> same trait values as Myuri, in the same draw order.
+namespace traffickit.behaviour
+
+/// The behavioural traits one visitor runs with (Myuri defaults, +-20% per seed).
+@derive(std.Eq, std.Show)
+pub struct Traits {
+    pub mouse_speed: f64,
+    pub overshoot_radius: f64,
+    pub overshoot_threshold: f64,
+    pub correction_speed: f64,
+    pub overshoot_dwell_min: i64,
+    pub overshoot_dwell_max: i64,
+    pub scroll_speed: f64,
+    pub finish_position: f64,
+    pub speed_irregularity: f64,
+    pub wpm: f64,
+    pub mistake_multiplier: f64,
+    pub pause_rate: f64,
+    pub pause_length: f64,
+    pub wheel_style: str,
+}
+
+priv fn vary(x: f64, mut r: Rng, v: f64) -> f64 {
+    let z: f64 = traffickit.behaviour.gaussian(mut r, 1.0, v / 2.0)
+    x * traffickit.behaviour.clamp(z, 1.0 - v, 1.0 + v)
+}
+
+/// Draw the traits for a seed. `os` picks the wheel style: macOS uses the
+/// accelerated 20 ms line model, everything else uses notched wheel events.
+pub fn traits_for_seed(seed: u64, os: str) -> Traits {
+    let v: f64 = 0.2
+    let mut_r = traffickit.behaviour.rng(seed)
+    let mouse_speed: f64 = vary(1.0, mut mut_r, v)
+    let overshoot_radius: f64 = vary(120.0, mut mut_r, v)
+    let overshoot_threshold: f64 = vary(500.0, mut mut_r, v)
+    let correction_speed: f64 = vary(1.0, mut mut_r, v)
+    let od_min_f: f64 = vary(20.0, mut mut_r, v)
+    let od_max_f: f64 = vary(60.0, mut mut_r, v)
+    let scroll_speed: f64 = vary(1.0, mut mut_r, v)
+    let mut_finish: f64 = vary(0.5, mut mut_r, v)
+    if mut_finish > 1.0 { mut_finish = 1.0 }
+    let speed_irregularity: f64 = vary(0.08, mut mut_r, v)
+    let wpm: f64 = vary(80.0, mut mut_r, v)
+    let mistake_multiplier: f64 = vary(1.0, mut mut_r, v)
+    let pause_rate: f64 = vary(1.0, mut mut_r, v)
+    let pause_length: f64 = vary(1.0, mut mut_r, v)
+    let wheel_style: str = if os == "macOS" { "macos" } else { "notched" }
+    Traits {
+        mouse_speed: mouse_speed,
+        overshoot_radius: overshoot_radius,
+        overshoot_threshold: overshoot_threshold,
+        correction_speed: correction_speed,
+        overshoot_dwell_min: traffickit.behaviour.js_round(od_min_f),
+        overshoot_dwell_max: traffickit.behaviour.js_round(od_max_f),
+        scroll_speed: scroll_speed,
+        finish_position: mut_finish,
+        speed_irregularity: speed_irregularity,
+        wpm: wpm,
+        mistake_multiplier: mistake_multiplier,
+        pause_rate: pause_rate,
+        pause_length: pause_length,
+        wheel_style: wheel_style,
+    }
+}
+
+test "traits match Myuri for seed 1234" {
+    let t = traffickit.behaviour.traits_for_seed(1234, "Windows")
+    // Allow +-5 units in the sixth decimal for libm rounding differences.
+    let s: i64 = (t.scroll_speed * 1_000_000.0).to_i64()
+    let m: i64 = (t.mouse_speed * 1_000_000.0).to_i64()
+    let w: i64 = (t.wpm * 1_000_000.0).to_i64()
+    assert s >= 989_647 && s <= 989_657
+    assert m >= 934_026 && m <= 934_036
+    assert w >= 81_600_040 && w <= 81_600_050
+    assert t.wheel_style == "notched"
+    let mac = traffickit.behaviour.traits_for_seed(1234, "macOS")
+    assert mac.wheel_style == "macos"
+}

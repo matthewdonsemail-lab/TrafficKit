@@ -32,14 +32,14 @@ fingerprints every minute from GitHub Actions:
 
 1. **Synthesized store (works today).** `fingerprint.catalog` mirrors the curl_cffi targets and a
    16-country table. `traffickit fingerprints --synth --seed N --count 24` makes a fresh store
-   (`data/fingerprints.json`) with new ids and refreshed time. The seed comes from the GitHub run
-   number, so each workflow run produces a different set.
+   in the SQLite table `fingerprints` (`data/traffickit.db`) with new ids and refreshed time.
+   The seed comes from the GitHub run number, so each workflow run produces a different set.
 2. **Workflow (.github/workflows/fingerprints.yml).** Every 5 minutes (GitHub's minimum) it
    checks out the repo, installs Blood, builds the binary, runs `fingerprints --synth`, and
-   commits `data/fingerprints.json` when it changed. It holds `contents: write` only.
+   commits `data/traffickit.db` when it changed. It holds `contents: write` only.
 3. **Upstream merge (ready when a URL is known).** Set the repository variable
-   `FINGERPRINT_SOURCE_URL` to a FingerprintStore JSON URL (same shape as
-   `data/fingerprints.json`). The workflow then runs
+   `FINGERPRINT_SOURCE_URL` to a FingerprintStore JSON export URL (same shape as
+   `fingerprint.encode_store` output). The workflow then runs
    `traffickit fingerprints --from "$URL"`; records with existing ids are kept once and new ids
    are appended (see `fingerprint.merged`). `data/sources.json` records the current list (empty).
 

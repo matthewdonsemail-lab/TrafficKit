@@ -1,0 +1,164 @@
+[
+  [
+    {
+      "kind": "connect",
+      "conn": 1,
+      "status": 502,
+      "target": "capture.mimicry.test:62550",
+      "lines": [
+        "CONNECT capture.mimicry.test:62550 HTTP/1.1",
+        "Host: capture.mimicry.test:62550",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    },
+    {
+      "kind": "connect",
+      "conn": 2,
+      "status": 502,
+      "target": "capture.mimicry.test:62550",
+      "lines": [
+        "CONNECT capture.mimicry.test:62550 HTTP/1.1",
+        "Host: capture.mimicry.test:62550",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    },
+    {
+      "kind": "connect",
+      "conn": 3,
+      "status": 502,
+      "target": "capture.mimicry.test:62550",
+      "lines": [
+        "CONNECT capture.mimicry.test:62550 HTTP/1.1",
+        "Host: capture.mimicry.test:62550",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    },
+    {
+      "kind": "connect",
+      "conn": 4,
+      "status": 502,
+      "target": "capture.mimicry.test:62550",
+      "lines": [
+        "CONNECT capture.mimicry.test:62550 HTTP/1.1",
+        "Host: capture.mimicry.test:62550",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    }
+  ],
+  [
+    {
+      "kind": "connect",
+      "conn": 1,
+      "status": 502,
+      "target": "capture.mimicry.test:62555",
+      "lines": [
+        "CONNECT capture.mimicry.test:62555 HTTP/1.1",
+        "Host: capture.mimicry.test:62555",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    },
+    {
+      "kind": "connect",
+      "conn": 2,
+      "status": 502,
+      "target": "capture.mimicry.test:62555",
+      "lines": [
+        "CONNECT capture.mimicry.test:62555 HTTP/1.1",
+        "Host: capture.mimicry.test:62555",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    },
+    {
+      "kind": "connect",
+      "conn": 3,
+      "status": 502,
+      "target": "capture.mimicry.test:62555",
+      "lines": [
+        "CONNECT capture.mimicry.test:62555 HTTP/1.1",
+        "Host: capture.mimicry.test:62555",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    },
+    {
+      "kind": "connect",
+      "conn": 4,
+      "status": 502,
+      "target": "capture.mimicry.test:62555",
+      "lines": [
+        "CONNECT capture.mimicry.test:62555 HTTP/1.1",
+        "Host: capture.mimicry.test:62555",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    }
+  ],
+  [
+    {
+      "kind": "connect",
+      "conn": 1,
+      "status": 502,
+      "target": "capture.mimicry.test:62564",
+      "lines": [
+        "CONNECT capture.mimicry.test:62564 HTTP/1.1",
+        "Host: capture.mimicry.test:62564",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    },
+    {
+      "kind": "connect",
+      "conn": 2,
+      "status": 502,
+      "target": "capture.mimicry.test:62564",
+      "lines": [
+        "CONNECT capture.mimicry.test:62564 HTTP/1.1",
+        "Host: capture.mimicry.test:62564",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    },
+    {
+      "kind": "connect",
+      "conn": 3,
+      "status": 502,
+      "target": "capture.mimicry.test:62564",
+      "lines": [
+        "CONNECT capture.mimicry.test:62564 HTTP/1.1",
+        "Host: capture.mimicry.test:62564",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    },
+    {
+      "kind": "connect",
+      "conn": 4,
+      "status": 502,
+      "target": "capture.mimicry.test:62564",
+      "lines": [
+        "CONNECT capture.mimicry.test:62564 HTTP/1.1",
+        "Host: capture.mimicry.test:62564",
+        "Proxy-Connection: keep-alive",
+        "Connection: keep-alive"
+      ],
+      "driver": "devicectl"
+    }
+  ]
+]

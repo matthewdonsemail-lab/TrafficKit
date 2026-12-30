@@ -1,4 +1,4 @@
-# Refreshes the TrafficKit fingerprint store and commits it to main.
+# Refreshes the TrafficKit SQLite fingerprint store (data/traffickit.db) and commits it to main.
 #
 # GitHub Actions cannot run a schedule faster than every 5 minutes, and scheduled runs are
 # often delayed. If a faster upstream store is found later, set the repository variable
@@ -60,10 +60,11 @@ jobs:
         run: |
           git config user.name "traffickit-bot"
           git config user.email "traffickit-bot@users.noreply.github.com"
-          git add data/fingerprints.json
+          rm -f data/traffickit.db-wal data/traffickit.db-shm
+          git add data/traffickit.db
           if git diff --cached --quiet; then
-            echo "No change to data/fingerprints.json"
+            echo "No change to data/traffickit.db"
           else
-            git commit -m "chore(fingerprints): refresh store [skip ci]"
+            git commit -m "chore(fingerprints): refresh sqlite store [skip ci]"
             git push
           fi

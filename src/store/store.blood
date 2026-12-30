@@ -1,0 +1,486 @@
+/// SQLite store for TrafficKit: fingerprints, profiles, plans, pages, referrers, visits and
+/// runs, kept in `data/traffickit.db` through `sql.Row` Blood structs. JSON is no longer the
+/// store; it is only an import/export shape (`--from`, `--out`, `--json`).
+namespace traffickit.store
+
+priv fn join_u64(xs: Vec<u64>) -> str {
+    let parts: Vec<str> = []
+    for x in xs { parts.push("${x}") }
+    std.text.join(parts, ",")
+}
+
+priv fn split_u64(s: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in std.text.split(s.clone(), ",") {
+        let t = p.trim().clone()
+        if !t.is_empty() { out.push(std.num.parse_u64(t) ?? 0) }
+    }
+    out
+}
+
+priv fn split_str(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in std.text.split(s.clone(), ",") {
+        let t = p.trim().clone()
+        if !t.is_empty() { out.push(t) }
+    }
+    out
+}
+
+priv fn fp_row(fp: traffickit.fingerprint.Fingerprint, state: str) -> FingerprintRow {
+    FingerprintRow {
+        id: fp.id.clone(),
+        browser: fp.browser.clone(),
+        version: fp.version.clone(),
+        engine: fp.engine.clone(),
+        os: fp.os.clone(),
+        device: fp.device.clone(),
+        country: fp.country.clone(),
+        locale: fp.locale.clone(),
+        accept_language: fp.accept_language.clone(),
+        timezone: fp.timezone.clone(),
+        user_agent: fp.user_agent.clone(),
+        platform: fp.platform.clone(),
+        sec_ch_ua: fp.sec_ch_ua.clone(),
+        sec_ch_ua_mobile: fp.sec_ch_ua_mobile.clone(),
+        sec_ch_ua_platform: fp.sec_ch_ua_platform.clone(),
+        viewport_w: fp.viewport_w.to_i64(),
+        viewport_h: fp.viewport_h.to_i64(),
+        tls_profile: fp.tls_profile.clone(),
+        ja3: fp.ja3.clone(),
+        ja4: fp.ja4.clone(),
+        h2_settings: join_u64(fp.h2_settings.clone()),
+        h2_window_update: fp.h2_window_update.to_i64(),
+        header_order: join_str(fp.header_order.clone()),
+        source: fp.source.clone(),
+        refreshed_at: fp.refreshed_at,
+        state: state.clone(),
+    }
+}
+
+priv fn fp_from_row(r: FingerprintRow) -> traffickit.fingerprint.Fingerprint {
+    traffickit.fingerprint.Fingerprint {
+        id: r.id.clone(),
+        browser: r.browser.clone(),
+        version: r.version.clone(),
+        engine: r.engine.clone(),
+        os: r.os.clone(),
+        device: r.device.clone(),
+        country: r.country.clone(),
+        locale: r.locale.clone(),
+        accept_language: r.accept_language.clone(),
+        timezone: r.timezone.clone(),
+        user_agent: r.user_agent.clone(),
+        platform: r.platform.clone(),
+        sec_ch_ua: r.sec_ch_ua.clone(),
+        sec_ch_ua_mobile: r.sec_ch_ua_mobile.clone(),
+        sec_ch_ua_platform: r.sec_ch_ua_platform.clone(),
+        viewport_w: r.viewport_w.to_u64(),
+        viewport_h: r.viewport_h.to_u64(),
+        tls_profile: r.tls_profile.clone(),
+        ja3: r.ja3.clone(),
+        ja4: r.ja4.clone(),
+        h2_settings: split_u64(r.h2_settings.clone()),
+        h2_window_update: r.h2_window_update.to_u64(),
+        header_order: split_str(r.header_order.clone()),
+        source: r.source.clone(),
+        refreshed_at: r.refreshed_at,
+    }
+}
+
+fn join_str(xs: Vec<str>) -> str {
+    std.text.join(xs.clone(), ",")
+}
+
+priv fn profile_row(p: traffickit.profile.UserAgentProfile) -> ProfileRow {
+    ProfileRow {
+        id: p.id.clone(),
+        fingerprint_id: p.fingerprint_id.clone(),
+        screen_w: p.screen_w.to_i64(),
+        screen_h: p.screen_h.to_i64(),
+        device_memory_gb: p.device_memory_gb.to_i64(),
+        hardware_concurrency: p.hardware_concurrency.to_i64(),
+        touch_points: p.touch_points.to_i64(),
+        canvas_noise: p.canvas_noise.to_i64(),
+        webgl_vendor: p.webgl_vendor.clone(),
+        webgl_renderer: p.webgl_renderer.clone(),
+        dwell_min_ms: p.dwell_min_ms.to_i64(),
+        dwell_max_ms: p.dwell_max_ms.to_i64(),
+        scroll_min_pct: p.scroll_min_pct.to_i64(),
+        scroll_max_pct: p.scroll_max_pct.to_i64(),
+        pages_min: p.pages_min.to_i64(),
+        pages_max: p.pages_max.to_i64(),
+        bounce_pct: p.bounce_pct.to_i64(),
+        referrer_style: p.referrer_style.clone(),
+        source: p.source.clone(),
+    }
+}
+
+priv fn profile_from_row(r: ProfileRow) -> traffickit.profile.UserAgentProfile {
+    traffickit.profile.UserAgentProfile {
+        id: r.id.clone(),
+        fingerprint_id: r.fingerprint_id.clone(),
+        browser: "",
+        os: "",
+        device: "",
+        user_agent: "",
+        platform: "",
+        locale: "",
+        timezone: "",
+        viewport_w: 0,
+        viewport_h: 0,
+        screen_w: r.screen_w.to_u64(),
+        screen_h: r.screen_h.to_u64(),
+        device_memory_gb: r.device_memory_gb.to_u64(),
+        hardware_concurrency: r.hardware_concurrency.to_u64(),
+        touch_points: r.touch_points.to_u64(),
+        canvas_noise: r.canvas_noise.to_u64(),
+        webgl_vendor: r.webgl_vendor.clone(),
+        webgl_renderer: r.webgl_renderer.clone(),
+        dwell_min_ms: r.dwell_min_ms.to_u64(),
+        dwell_max_ms: r.dwell_max_ms.to_u64(),
+        scroll_min_pct: r.scroll_min_pct.to_u64(),
+        scroll_max_pct: r.scroll_max_pct.to_u64(),
+        pages_min: r.pages_min.to_u64(),
+        pages_max: r.pages_max.to_u64(),
+        bounce_pct: r.bounce_pct.to_u64(),
+        referrer_style: r.referrer_style.clone(),
+        source: r.source.clone(),
+    }
+}
+
+priv fn visit_row(plan_id: str, v: traffickit.traffic.Visit) -> VisitRow {
+    VisitRow {
+        seq: 0,
+        plan_id: plan_id.clone(),
+        n: v.n.to_i64(),
+        at: v.at,
+        session: v.session.clone(),
+        visitor: v.visitor.clone(),
+        page: v.page.clone(),
+        landing: v.landing.clone(),
+        referer: v.referer.clone(),
+        query: v.query.clone(),
+        source: v.source.clone(),
+        fingerprint_id: v.fingerprint_id.clone(),
+        profile_id: v.profile_id.clone(),
+        country: v.country.clone(),
+        state: "planned",
+        http_status: 0,
+        note: "",
+        browser: v.browser.clone(),
+        os: v.os.clone(),
+        device: v.device.clone(),
+        user_agent: v.user_agent.clone(),
+        tls_profile: v.tls_profile.clone(),
+        ja3: v.ja3.clone(),
+        ja4: v.ja4.clone(),
+        viewport_w: v.viewport_w.to_i64(),
+        viewport_h: v.viewport_h.to_i64(),
+        screen_w: v.screen_w.to_i64(),
+        screen_h: v.screen_h.to_i64(),
+        touch_points: v.touch_points.to_i64(),
+        canvas_noise: v.canvas_noise.to_i64(),
+        dwell_min_ms: v.dwell_min_ms.to_i64(),
+        dwell_max_ms: v.dwell_max_ms.to_i64(),
+        scroll_pct: v.scroll_pct.to_i64(),
+        pages_in_session: v.pages_in_session.to_i64(),
+        bounce_pct: v.bounce_pct.to_i64(),
+        behaviour: std.json.encode(v.behaviour.clone()),
+    }
+}
+
+priv fn visit_from_row(r: VisitRow) -> traffickit.traffic.Visit {
+    let empty = traffickit.behaviour.empty_behaviour()
+    let decoded = try {
+        std.json.decode<traffickit.behaviour.VisitBehaviour>(r.behaviour.clone())?
+    } catch {
+        _ => empty
+    }
+    traffickit.traffic.Visit {
+        n: r.n.to_u64(),
+        at: r.at,
+        session: r.session.clone(),
+        visitor: r.visitor.clone(),
+        page: r.page.clone(),
+        landing: r.landing.clone(),
+        referer: r.referer.clone(),
+        query: r.query.clone(),
+        source: r.source.clone(),
+        fingerprint_id: r.fingerprint_id.clone(),
+        profile_id: r.profile_id.clone(),
+        browser: r.browser.clone(),
+        os: r.os.clone(),
+        device: r.device.clone(),
+        country: r.country.clone(),
+        user_agent: r.user_agent.clone(),
+        tls_profile: r.tls_profile.clone(),
+        ja3: r.ja3.clone(),
+        ja4: r.ja4.clone(),
+        viewport_w: r.viewport_w.to_u64(),
+        viewport_h: r.viewport_h.to_u64(),
+        screen_w: r.screen_w.to_u64(),
+        screen_h: r.screen_h.to_u64(),
+        touch_points: r.touch_points.to_u64(),
+        canvas_noise: r.canvas_noise.to_u64(),
+        dwell_min_ms: r.dwell_min_ms.to_u64(),
+        dwell_max_ms: r.dwell_max_ms.to_u64(),
+        scroll_pct: r.scroll_pct.to_u64(),
+        pages_in_session: r.pages_in_session.to_u64(),
+        bounce_pct: r.bounce_pct.to_u64(),
+        behaviour: decoded,
+    }
+}
+
+/// Create every table and index if the file is new or older. Safe to call on each command.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    for s in traffickit.store.schema_statements() {
+        sql.exec_script(s.clone())?
+    }
+    // Older files have a visits table without the behaviour column; ignore
+    // the duplicate-column error that a current table raises.
+    let _ = try {
+        sql.exec("ALTER TABLE visits ADD COLUMN behaviour TEXT NOT NULL DEFAULT '{}'", [])?
+    } catch {
+        _ => 0i64
+    }
+}
+
+/// True when the fingerprints table has no rows.
+pub fn is_empty() -> bool needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    (sql.scalar<i64>("SELECT count(*) FROM fingerprints", [])?).to_u64() == 0
+}
+
+/// Number of fingerprints in the store.
+pub fn count_fingerprints() -> u64 needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    (sql.scalar<i64>("SELECT count(*) FROM fingerprints", [])?).to_u64()
+}
+
+/// Record a run in the `runs` table.
+pub fn record_run(kind: str, seed: u64, started_at: i64, ended_at: i64, state: str, note: str)
+    needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let _ = sql.exec("INSERT INTO runs (kind, seed, started_at, ended_at, state, note) VALUES (?, ?, ?, ?, ?, ?)",
+        [sql.text(kind.clone()), sql.int(seed.to_i64()), sql.int(started_at), sql.int(ended_at), sql.text(state.clone()), sql.text(note.clone())])?
+}
+
+priv fn insert_fingerprint(fp: traffickit.fingerprint.Fingerprint, state: str) needs { sql.Db } fails { sql.Error } {
+    let r = fp_row(fp, state)
+    let _ = sql.exec("INSERT OR REPLACE INTO fingerprints (id, browser, version, engine, os, device, country, locale, accept_language, timezone, user_agent, platform, sec_ch_ua, sec_ch_ua_mobile, sec_ch_ua_platform, viewport_w, viewport_h, tls_profile, ja3, ja4, h2_settings, h2_window_update, header_order, source, refreshed_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [sql.text(r.id.clone()), sql.text(r.browser.clone()), sql.text(r.version.clone()), sql.text(r.engine.clone()),
+         sql.text(r.os.clone()), sql.text(r.device.clone()), sql.text(r.country.clone()), sql.text(r.locale.clone()),
+         sql.text(r.accept_language.clone()), sql.text(r.timezone.clone()), sql.text(r.user_agent.clone()), sql.text(r.platform.clone()),
+         sql.text(r.sec_ch_ua.clone()), sql.text(r.sec_ch_ua_mobile.clone()), sql.text(r.sec_ch_ua_platform.clone()),
+         sql.int(r.viewport_w), sql.int(r.viewport_h), sql.text(r.tls_profile.clone()), sql.text(r.ja3.clone()),
+         sql.text(r.ja4.clone()), sql.text(r.h2_settings.clone()), sql.int(r.h2_window_update),
+         sql.text(r.header_order.clone()), sql.text(r.source.clone()), sql.int(r.refreshed_at), sql.text(r.state.clone())])?
+}
+
+priv fn write_store_meta(store: traffickit.fingerprint.FingerprintStore, state: str, now: i64) -> i64
+    needs { sql.Db } fails { sql.Error } {
+    let count = store.fingerprints.len().to_i64()
+    let _ = sql.exec("DELETE FROM fingerprints", [])?
+    for fp in store.fingerprints {
+        insert_fingerprint(fp, state.clone())?
+    }
+    let _ = sql.exec("INSERT INTO runs (kind, seed, started_at, ended_at, state, note) VALUES (?, ?, ?, ?, ?, ?)",
+        [sql.text("fingerprints.refresh"), sql.int(0), sql.int(now), sql.int(now), sql.text("done"), sql.text(store.source.clone())])?
+    count
+}
+
+/// Replace the fingerprint table with `store` in one transaction and log a run.
+pub fn save_fingerprints(store: traffickit.fingerprint.FingerprintStore, state: str, now: i64)
+    needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        provide { sql.InTx(tx.id()) } { write_store_meta(store.clone(), state.clone(), now)? }
+    })?
+}
+
+/// Read the whole fingerprint store back. Order is insertion order (rowid).
+pub fn load_fingerprints() -> traffickit.fingerprint.FingerprintStore needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let rows = sql.query_as<FingerprintRow>("SELECT * FROM fingerprints ORDER BY rowid", [])?
+    let fps: Vec<traffickit.fingerprint.Fingerprint> = []
+    for r in rows { fps.push(fp_from_row(r)) }
+    let mut_source = sql.scalar_opt<str>("SELECT note FROM runs WHERE kind LIKE 'fingerprints%' ORDER BY id DESC LIMIT 1", [])? ?? ""
+    let mut_at = sql.scalar_opt<i64>("SELECT MAX(ended_at) FROM runs WHERE kind LIKE 'fingerprints%'", [])? ?? 0
+    if mut_source.is_empty() && !fps.is_empty() { mut_source = fps[0].source.clone() }
+    if mut_at == 0 && !fps.is_empty() { mut_at = fps[0].refreshed_at }
+    traffickit.fingerprint.FingerprintStore {
+        store_version: traffickit.fingerprint.STORE_VERSION,
+        refreshed_at: mut_at,
+        source: mut_source,
+        fingerprints: fps,
+    }
+}
+
+priv fn insert_profile(p: traffickit.profile.UserAgentProfile) needs { sql.Db } fails { sql.Error } {
+    let r = profile_row(p)
+    let _ = sql.exec("INSERT OR REPLACE INTO profiles (id, fingerprint_id, screen_w, screen_h, device_memory_gb, hardware_concurrency, touch_points, canvas_noise, webgl_vendor, webgl_renderer, dwell_min_ms, dwell_max_ms, scroll_min_pct, scroll_max_pct, pages_min, pages_max, bounce_pct, referrer_style, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [sql.text(r.id.clone()), sql.text(r.fingerprint_id.clone()), sql.int(r.screen_w), sql.int(r.screen_h),
+         sql.int(r.device_memory_gb), sql.int(r.hardware_concurrency), sql.int(r.touch_points), sql.int(r.canvas_noise),
+         sql.text(r.webgl_vendor.clone()), sql.text(r.webgl_renderer.clone()), sql.int(r.dwell_min_ms), sql.int(r.dwell_max_ms),
+         sql.int(r.scroll_min_pct), sql.int(r.scroll_max_pct), sql.int(r.pages_min), sql.int(r.pages_max), sql.int(r.bounce_pct),
+         sql.text(r.referrer_style.clone()), sql.text(r.source.clone())])?
+}
+
+priv fn write_plan(plan: traffickit.traffic.Plan, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let plan_id = plan.id.clone()
+    let _ = sql.exec("DELETE FROM visits WHERE plan_id = ?", [sql.text(plan_id.clone())])?
+    let _ = sql.exec("DELETE FROM referrers WHERE plan_id = ?", [sql.text(plan_id.clone())])?
+    let _ = sql.exec("DELETE FROM pages WHERE plan_id = ?", [sql.text(plan_id.clone())])?
+    let _ = sql.exec("INSERT OR REPLACE INTO plans (id, target, host, generated_at, start, window_secs, seed, country, browser, visits, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [sql.text(plan_id.clone()), sql.text(plan.target.clone()), sql.text(plan.host.clone()), sql.int(plan.generated_at),
+         sql.int(plan.start), sql.int(plan.window_secs.to_i64()), sql.int(plan.seed.to_i64()), sql.text(plan.country.clone()),
+         sql.text(plan.browser.clone()), sql.int(plan.visits.len().to_i64()), sql.text("planned")])?
+    let seen_pages: Vec<str> = []
+    let mut_ord: i64 = 0
+    for v in plan.visits.clone() {
+        if !seen_pages.contains(v.page.clone()) {
+            seen_pages.push(v.page.clone())
+            let _ = sql.exec("INSERT INTO pages (plan_id, ord, url, path) VALUES (?, ?, ?, ?)",
+                [sql.text(plan_id.clone()), sql.int(mut_ord), sql.text(v.page.clone()), sql.text(traffickit.crawl.path_of(v.page.clone()))])?
+            mut_ord = mut_ord + 1
+        }
+        let google = traffickit.crawl.host_of(v.referer.clone())
+        let _ = sql.exec("INSERT INTO referrers (plan_id, country, google_domain, query, referer, landing) VALUES (?, ?, ?, ?, ?, ?)",
+            [sql.text(plan_id.clone()), sql.text(v.country.clone()), sql.text(google), sql.text(v.query.clone()), sql.text(v.referer.clone()), sql.text(v.landing.clone())])?
+        let vr = visit_row(plan_id.clone(), v)
+        let _ = sql.exec("INSERT INTO visits (plan_id, n, at, session, visitor, page, landing, referer, query, source, fingerprint_id, profile_id, country, state, http_status, note, browser, os, device, user_agent, tls_profile, ja3, ja4, viewport_w, viewport_h, screen_w, screen_h, touch_points, canvas_noise, dwell_min_ms, dwell_max_ms, scroll_pct, pages_in_session, bounce_pct, behaviour) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [sql.text(vr.plan_id.clone()), sql.int(vr.n), sql.int(vr.at), sql.text(vr.session.clone()), sql.text(vr.visitor.clone()),
+             sql.text(vr.page.clone()), sql.text(vr.landing.clone()), sql.text(vr.referer.clone()), sql.text(vr.query.clone()),
+             sql.text(vr.source.clone()), sql.text(vr.fingerprint_id.clone()), sql.text(vr.profile_id.clone()), sql.text(vr.country.clone()),
+             sql.text(vr.state.clone()), sql.int(vr.http_status), sql.text(vr.note.clone()), sql.text(vr.browser.clone()), sql.text(vr.os.clone()),
+             sql.text(vr.device.clone()), sql.text(vr.user_agent.clone()), sql.text(vr.tls_profile.clone()), sql.text(vr.ja3.clone()),
+             sql.text(vr.ja4.clone()), sql.int(vr.viewport_w), sql.int(vr.viewport_h), sql.int(vr.screen_w), sql.int(vr.screen_h),
+             sql.int(vr.touch_points), sql.int(vr.canvas_noise), sql.int(vr.dwell_min_ms), sql.int(vr.dwell_max_ms),
+             sql.int(vr.scroll_pct), sql.int(vr.pages_in_session), sql.int(vr.bounce_pct), sql.text(vr.behaviour.clone())])?
+    }
+    for p in plan.profiles.clone() {
+        insert_profile(p)?
+    }
+    let _ = sql.exec("INSERT INTO runs (kind, seed, started_at, ended_at, state, note) VALUES (?, ?, ?, ?, ?, ?)",
+        [sql.text("plan.create"), sql.int(plan.seed.to_i64()), sql.int(now), sql.int(now), sql.text("done"), sql.text(plan_id.clone())])?
+    plan.visits.len().to_i64()
+}
+
+/// Save a plan and its pages, referrers, visits and profiles in one transaction.
+pub fn save_plan(plan: traffickit.traffic.Plan, now: i64) needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        provide { sql.InTx(tx.id()) } { write_plan(plan.clone(), now)? }
+    })?
+}
+
+/// Load one plan by id, with its visits in order and the profiles it references.
+pub fn load_plan(plan_id: str) -> traffickit.traffic.Plan needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let row = sql.query_one<PlanRow>("SELECT * FROM plans WHERE id = ?", [sql.text(plan_id.clone())])?
+    let vrows = sql.query_as<VisitRow>("SELECT * FROM visits WHERE plan_id = ? ORDER BY n", [sql.text(plan_id.clone())])?
+    let visits: Vec<traffickit.traffic.Visit> = []
+    for vr in vrows { visits.push(visit_from_row(vr)) }
+    let prows = sql.query_as<ProfileRow>("SELECT * FROM profiles WHERE id IN (SELECT profile_id FROM visits WHERE plan_id = ?)", [sql.text(plan_id.clone())])?
+    let profiles: Vec<traffickit.profile.UserAgentProfile> = []
+    for pr in prows { profiles.push(profile_from_row(pr)) }
+    traffickit.traffic.Plan {
+        id: row.id.clone(),
+        target: row.target.clone(),
+        host: row.host.clone(),
+        generated_at: row.generated_at,
+        start: row.start,
+        window_secs: row.window_secs.to_u64(),
+        seed: row.seed.to_u64(),
+        country: row.country.clone(),
+        browser: row.browser.clone(),
+        visits: visits,
+        profiles: profiles,
+    }
+}
+
+/// The id of the newest stored plan, if any.
+pub fn latest_plan_id() -> Option<str> needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    sql.scalar_opt<str>("SELECT id FROM plans ORDER BY generated_at DESC, rowid DESC LIMIT 1", [])?
+}
+
+/// Update one visit's state, HTTP status and note after a crawl step.
+pub fn mark_visit(plan_id: str, n: u64, state: str, http_status: u64, note: str)
+    needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE visits SET state = ?, http_status = ?, note = ? WHERE plan_id = ? AND n = ?",
+        [sql.text(state.clone()), sql.int(http_status.to_i64()), sql.text(note.clone()), sql.text(plan_id.clone()), sql.int(n.to_i64())])?
+}
+
+/// Count rows in one of the store tables (`fingerprints`, `profiles`, `plans`, `pages`,
+/// `referrers`, `visits`, `runs`). The table name is checked against a fixed list.
+pub fn table_count(table: str) -> u64 needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let sql_text = if table == "fingerprints" { "SELECT count(*) FROM fingerprints"
+        } else if table == "profiles" { "SELECT count(*) FROM profiles"
+        } else if table == "plans" { "SELECT count(*) FROM plans"
+        } else if table == "pages" { "SELECT count(*) FROM pages"
+        } else if table == "referrers" { "SELECT count(*) FROM referrers"
+        } else if table == "visits" { "SELECT count(*) FROM visits"
+        } else if table == "runs" { "SELECT count(*) FROM runs"
+        } else { "SELECT 0" }
+    (sql.scalar<i64>(sql_text, [])?).to_u64()
+}
+
+test "fingerprints round-trip through sqlite row structs" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let store = traffickit.fingerprint.synth(3, 8, 500)
+        traffickit.store.save_fingerprints(store.clone(), "fresh", 500)?
+        assert traffickit.store.count_fingerprints()? == 8
+        let back = traffickit.store.load_fingerprints()?
+        assert back.fingerprints.len() == 8
+        assert back.fingerprints[0].id == store.fingerprints[0].id
+        assert back.fingerprints[0].user_agent == store.fingerprints[0].user_agent
+        assert back.fingerprints[0].h2_settings == store.fingerprints[0].h2_settings
+        assert back.fingerprints[0].header_order == store.fingerprints[0].header_order
+        assert back.refreshed_at == 500
+        assert back.source == store.source
+        assert traffickit.store.table_count("fingerprints")? == 8
+        assert traffickit.store.table_count("runs")? == 1
+        // Saving again replaces the store instead of duplicating rows.
+        traffickit.store.save_fingerprints(store.clone(), "fresh", 600)?
+        assert traffickit.store.count_fingerprints()? == 8
+        let fresh = traffickit.store.load_fingerprints()?
+        assert fresh.refreshed_at == 600
+    }
+}
+
+test "a plan saves and loads with visits, pages, referrers and profiles" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let store = traffickit.fingerprint.synth(4, 12, 1000)
+        let pages: Vec<str> = ["https://example.com/", "https://example.com/pricing", "https://example.com/about"]
+        let plan = traffickit.traffic.build_plan("https://example.com", pages, store,
+            traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 6, 1_800_000_000, 7200, 3, 1000)
+        assert !plan.id.is_empty()
+        assert plan.profiles.len() == 6
+        traffickit.store.save_plan(plan.clone(), 1000)?
+        assert traffickit.store.table_count("plans")? == 1
+        assert traffickit.store.table_count("visits")? == 6
+        assert traffickit.store.table_count("pages")? == 3
+        assert traffickit.store.table_count("referrers")? == 6
+        assert traffickit.store.table_count("profiles")? == 6
+        let back = traffickit.store.load_plan(plan.id.clone())?
+        assert back.id == plan.id
+        assert back.target == "https://example.com"
+        assert back.visits.len() == 6
+        assert back.visits[0].landing == plan.visits[0].landing
+        assert back.visits[0].referer == plan.visits[0].referer
+        assert back.visits[0].behaviour.steps.len() == plan.visits[0].behaviour.steps.len()
+        assert back.visits[0].behaviour.scroll_px == plan.visits[0].behaviour.scroll_px
+        assert back.visits[0].behaviour.total_ms == plan.visits[0].behaviour.total_ms
+        assert back.visits[5].n == 6
+        assert back.profiles.len() == 6
+        assert traffickit.store.latest_plan_id()? is .Some(_)
+        traffickit.store.mark_visit(plan.id.clone(), 1, "ok", 200, "sent")?
+        let state = sql.scalar<str>("SELECT state FROM visits WHERE plan_id = ? AND n = ?", [sql.text(plan.id.clone()), sql.int(1)])?
+        assert state == "ok"
+        let status = sql.scalar<i64>("SELECT http_status FROM visits WHERE plan_id = ? AND n = ?", [sql.text(plan.id.clone()), sql.int(1)])?
+        assert status == 200
+    }
+}

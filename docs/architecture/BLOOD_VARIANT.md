@@ -25,21 +25,27 @@ src/
 - All randomness is deterministic and comes from `traffickit.rng`: BLAKE3 keyed derivation over
   `(seed, counter)` with a domain salt. Plans can be rebuilt byte for byte from their seed.
 - There is no Python, TypeScript, Bun or shell job in the build or runtime. `vendors/curl_cffi`
-  is a read-only reference clone. The only dependency in `package.blood` is Blood's own `http`.
+  and `vendors/browserforge` are read-only reference clones. The dependencies in `package.blood`
+  are Blood's own `http`, `sql` and `sql.sqlite` (SQLite through `pkg/bsqlite`).
 
 ## Data flow
 
 1. `fingerprint.catalog` holds curl_cffi-derived templates and a 16-country table.
-   `fingerprint.synth(seed, count, now)` pairs templates with countries; `fingerprint.load/save`
-   read and write `data/fingerprints.json`; `filter` / `count_by` scope the store.
+   `fingerprint.synth(seed, count, now)` pairs templates with countries. `store.load_fingerprints`
+   and `store.save_fingerprints` read and write the SQLite `fingerprints` table in
+   `data/traffickit.db` through `FingerprintRow` (`sql.Row`); `filter` / `count_by` scope the
+   store in memory. JSON is only an import/export shape (`--from`, `--json`, `--out`).
 2. `profile.derive(fp, seed)` builds a UAP for one visit.
 3. `crawl.parse_sitemap` / `extract_links` / `shuffle` turn site pages into a random-order list.
 4. `referrer.keyword` + `search_url` produce a Google search referrer per country;
-   `organic_landing` adds the Google organic markers to the target URL.
+   `organic_landing` keeps the target URL unchanged; only the `Referer` and query say Google.
 5. `pacing.schedule` places each visit in its own equal slot across the window with keyed jitter.
-6. `traffic.build_plan` joins all of the above into `Plan` (JSON), with `Visit` rows.
+6. `traffic.build_plan` joins all of the above into `Plan` with `Visit` rows and the derived
+   `UserAgentProfile` list. `store.save_plan` writes `plans`, `pages`, `referrers`, `visits`,
+   `profiles` and `runs` in one transaction; `store.load_plan` reads a plan back by id.
 7. `http.build_request` / `browser_headers` and `h2` produce the browser request for a visit.
-8. `app.main` exposes this as CLI commands and wraps `schema.yaml`'s MCP tools and actions.
+8. `app.main` exposes this as CLI commands and wraps `schema.yaml`'s MCP tools and actions;
+   `crawl <plan id|latest>` loads visits from SQLite and `store.mark_visit` records the result.
 
 ## Build
 
