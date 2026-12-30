@@ -1,0 +1,4 @@
+{
+  "note": "Optional upstream FingerprintStore JSON URLs for `traffickit fingerprints --from <url>` and the fingerprints workflow. The workflow reads the repository variable FINGERPRINT_SOURCE_URL. No public store that refreshes every minute was found; see DOCS/fingerprints/SOURCES.md for what was searched and what was found.",
+  "sources": []
+}

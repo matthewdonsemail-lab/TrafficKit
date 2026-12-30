@@ -1,0 +1,134 @@
+/// Google referrer builder: country-matched Google domain, search query, Referer value and
+/// landing URL markers that say the visit came from Google.
+namespace traffickit.referrer
+
+/// The Google search domain for an ISO country code.
+pub fn google_domain(country: str) -> str {
+    match country {
+        "GB" => "www.google.co.uk"
+        "DE" => "www.google.de"
+        "FR" => "www.google.fr"
+        "CA" => "www.google.ca"
+        "AU" => "www.google.com.au"
+        "IN" => "www.google.co.in"
+        "JP" => "www.google.co.jp"
+        "BR" => "www.google.com.br"
+        "NL" => "www.google.nl"
+        "ES" => "www.google.es"
+        "IT" => "www.google.it"
+        "SE" => "www.google.se"
+        "SG" => "www.google.com.sg"
+        "ZA" => "www.google.co.za"
+        "MX" => "www.google.com.mx"
+        _ => "www.google.com"
+    }
+}
+
+/// A search phrase for a page: words from the path, or the keyword bank, plus a modifier.
+pub fn keyword(page: str, seed: u64) -> str {
+    let path = traffickit.crawl.path_of(page.clone())
+    let cut = match trafficking_cut_query(path.clone()) {
+        .Some(i) => i,
+        .None => path.len(),
+    }
+    let clean_path = path[0..cut].clone()
+    let seg = clean_path.clone()
+    let i = clean_path.len()
+    let last = 0
+    while i > 0 {
+        let j = i - 1
+        if clean_path.byte(j) == 47 {
+            last = j + 1
+            break
+        }
+        i = j
+    }
+    if last < clean_path.len() {
+        seg = clean_path[last..clean_path.len()].clone()
+    }
+    if seg.ends_with(".html") && seg.len() > 5 { seg = seg[0..seg.len() - 5].clone() }
+    if seg.ends_with(".php") && seg.len() > 4 { seg = seg[0..seg.len() - 4].clone() }
+    let words = seg.replace("-", " ").replace("_", " ").trim().clone()
+    let mods = traffickit.referrer.modifiers()
+    let mod_i = traffickit.rng.index(seed, "referrer.modifier", 0, mods.len())
+    let has_words = !words.is_empty() && words.byte(0) >= 97 && words.byte(0) <= 122
+    if has_words {
+        "${words} ${mods[mod_i]}"
+    } else {
+        let bank = traffickit.referrer.keywords()
+        let a = traffickit.rng.index(seed, "referrer.keyword.a", 0, bank.len())
+        let b = traffickit.rng.index(seed, "referrer.keyword.b", 1, bank.len())
+        "${bank[a]} ${mods[mod_i]}"
+    }
+}
+
+priv fn trafficking_cut_query(path: str) -> Option<u64> {
+    let at = path.find_from("?", 0) ?? std.u64.MAX
+    if at == std.u64.MAX { return .None }
+    .Some(at)
+}
+
+priv fn is_plain(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b == 46 || b == 126
+}
+
+/// Percent-encode a search query the way a browser form does: space becomes `+`.
+pub fn encode_query(text: str) -> str {
+    let parts: Vec<str> = []
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 32 {
+            parts.push("+")
+        } else if is_plain(b) {
+            parts.push(std.text.from_scalar(b.to_u32()))
+        } else {
+            let hi = (b.to_u64() >> 4) & 15
+            let lo = b.to_u64() & 15
+            parts.push("%")
+            parts.push(traffickit.rng.nibble(hi))
+            parts.push(traffickit.rng.nibble(lo))
+        }
+    }
+    std.text.join(parts, "")
+}
+
+/// A Google search URL for a country and query.
+pub fn search_url(country: str, query: str, seed: u64) -> str {
+    let domain = google_domain(country)
+    let enc = encode_query(query)
+    let _ = seed
+    "https://${domain}/search?q=${enc}&sourceid=chrome&ie=UTF-8"
+}
+
+/// The target page with Google organic markers added (kept if they are already there).
+pub fn organic_landing(page: str, seed: u64) -> str {
+    let _ = seed
+    if page.contains("utm_source=") { return page.clone() }
+    let sep = if page.contains("?") { "&" } else { "?" }
+    "${page}${sep}${traffickit.referrer.UTM}"
+}
+
+/// The Referer header value for a visit that came from Google search.
+pub fn referer_for(country: str, query: str, seed: u64) -> str {
+    search_url(country, query, seed)
+}
+
+test "queries are encoded like a browser form" {
+    assert traffickit.referrer.encode_query("pricing guide") == "pricing+guide"
+    assert traffickit.referrer.encode_query("a&b") == "a%26b"
+    assert traffickit.referrer.google_domain("GB") == "www.google.co.uk"
+    assert traffickit.referrer.google_domain("ZZ") == "www.google.com"
+}
+
+test "referrer and landing carry Google markers" {
+    let q = traffickit.referrer.keyword("https://example.com/pricing", 3)
+    assert q.contains("pricing")
+    let ref = traffickit.referrer.referer_for("GB", "pricing guide", 1)
+    assert ref.starts_with("https://www.google.co.uk/search?q=pricing+guide")
+    let landing = traffickit.referrer.organic_landing("https://example.com/pricing", 1)
+    assert landing == "https://example.com/pricing?utm_source=google&utm_medium=organic&utm_campaign=organic"
+    let landing2 = traffickit.referrer.organic_landing("https://example.com/pricing?x=1", 1)
+    assert landing2.contains("?x=1&utm_source=google")
+    let again = traffickit.referrer.organic_landing(landing.clone(), 1)
+    assert again == landing
+}

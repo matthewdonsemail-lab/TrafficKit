@@ -1,0 +1,70 @@
+/// Plan types: what one visit looks like and what a whole plan holds.
+namespace traffickit.traffic
+
+@derive(std.Json)
+pub struct Visit {
+    pub n: u64,
+    /// Unix seconds when this visit is due.
+    pub at: i64,
+    pub session: str,
+    pub visitor: str,
+    /// Target page (no Google markers).
+    pub page: str,
+    /// Target page with `utm_source=google&utm_medium=organic&utm_campaign=organic` added.
+    pub landing: str,
+    /// Referer header value: a Google search URL for the visitor's country.
+    pub referer: str,
+    pub query: str,
+    /// The traffic source this visit is marked with.
+    pub source: str,
+    pub fingerprint_id: str,
+    pub profile_id: str,
+    pub browser: str,
+    pub os: str,
+    pub device: str,
+    pub country: str,
+    pub user_agent: str,
+    pub tls_profile: str,
+    pub ja3: str,
+    pub ja4: str,
+    pub viewport_w: u64,
+    pub viewport_h: u64,
+    pub screen_w: u64,
+    pub screen_h: u64,
+    pub touch_points: u64,
+    pub canvas_noise: u64,
+    pub dwell_min_ms: u64,
+    pub dwell_max_ms: u64,
+    pub scroll_pct: u64,
+    pub pages_in_session: u64,
+    pub bounce_pct: u64,
+}
+
+@derive(std.Json)
+pub struct Plan {
+    pub target: str,
+    pub host: str,
+    pub generated_at: i64,
+    pub start: i64,
+    pub window_secs: u64,
+    pub seed: u64,
+    pub country: str,
+    pub browser: str,
+    pub visits: Vec<Visit>,
+}
+
+@derive(std.Json)
+pub struct Summary {
+    pub target: str,
+    pub host: str,
+    pub visits: u64,
+    pub sessions: u64,
+    pub fingerprints: u64,
+    pub first_at: i64,
+    pub last_at: i64,
+    pub hours: u64,
+    pub min_gap_secs: i64,
+    pub by_country: Vec<traffickit.fingerprint.CountRow>,
+    pub by_browser: Vec<traffickit.fingerprint.CountRow>,
+    pub by_device: Vec<traffickit.fingerprint.CountRow>,
+}

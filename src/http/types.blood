@@ -1,0 +1,20 @@
+/// HTTP request types for the browser header builder.
+namespace traffickit.http
+
+@derive(std.Json)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+/// A ready browser request: raw HTTP/1.1 bytes, the header list and the HTTP/2 preface.
+@derive(std.Json)
+pub struct BrowserRequest {
+    pub method: str,
+    pub target: str,
+    pub host: str,
+    pub path: str,
+    pub headers: Vec<Header>,
+    pub http1_text: str,
+    pub http2_preface_hex: str,
+}

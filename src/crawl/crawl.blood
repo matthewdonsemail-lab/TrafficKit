@@ -1,0 +1,213 @@
+/// Page discovery in Blood: sitemap parsing, same-host link extraction, URL normalization
+/// and seeded random ordering. No HTML or XML library sits behind it.
+namespace traffickit.crawl
+
+priv fn find_opt(s: str, needle: str, from: u64) -> Option<u64> {
+    let at = s.find_from(needle, from) ?? std.u64.MAX
+    if at == std.u64.MAX { return .None }
+    .Some(at)
+}
+
+/// Host of an http(s) URL, without the scheme, userinfo or port path.
+pub fn host_of(url: str) -> str {
+    let start = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return "" }
+    if url.len() <= start { return "" }
+    let rest = url[start..url.len()].clone()
+    let cut = match find_opt(rest.clone(), "/", 0) {
+        .Some(i) => i,
+        .None => rest.len(),
+    }
+    let host = rest[0..cut].clone()
+    match find_opt(host.clone(), "@", 0) {
+        .Some(i) => host[i + 1..host.len()].clone(),
+        .None => host,
+    }
+}
+
+/// `https://host` or `http://host` for an http(s) URL.
+pub fn origin_of(url: str) -> str {
+    let host = host_of(url.clone())
+    if host.is_empty() { return "" }
+    if url.starts_with("https://") { "https://${host}" } else { "http://${host}" }
+}
+
+/// Path plus query of a URL, starting with `/`. A URL with no path gives `/`.
+pub fn path_of(url: str) -> str {
+    let start = if url.len() > 8 && url.starts_with("https://") { 8 } else if url.len() > 7 && url.starts_with("http://") { 7 } else { return "/" }
+    let rest = url[start..url.len()].clone()
+    match find_opt(rest.clone(), "/", 0) {
+        .Some(i) => {
+            let raw = rest[i..rest.len()].clone()
+            let cut = match find_opt(raw.clone(), "#", 0) {
+                .Some(j) => j,
+                .None => raw.len(),
+            }
+            if cut == 0 { "/" } else { raw[0..cut].clone() }
+        }
+        .None => "/",
+    }
+}
+
+/// The URL without its #fragment.
+pub fn strip_fragment(url: str) -> str {
+    let cut = match find_opt(url.clone(), "#", 0) {
+        .Some(i) => i,
+        .None => url.len(),
+    }
+    url[0..cut].clone()
+}
+
+priv fn dir_of(path: str) -> str {
+    let i = path.len()
+    while i > 1 {
+        let j = i - 1
+        if path.byte(j) == 47 {
+            return path[0..i].clone()
+        }
+        i = j
+    }
+    "/"
+}
+
+/// Resolve a link from a page against the page URL. Returns an empty string for fragments,
+/// mail links and script links.
+pub fn resolve(base: str, raw: str) -> str {
+    let href = strip_fragment(raw.trim().clone())
+    if href.is_empty() { return "" }
+    if href.starts_with("#") || href.starts_with("javascript:") || href.starts_with("mailto:") || href.starts_with("tel:") || href.starts_with("data:") {
+        return ""
+    }
+    if href.starts_with("http://") || href.starts_with("https://") { return href }
+    let origin = origin_of(base.clone())
+    if origin.is_empty() { return "" }
+    if href.starts_with("//") {
+        let scheme = if base.starts_with("https://") { "https:" } else { "http:" }
+        return "${scheme}${href}"
+    }
+    if href.starts_with("/") { return "${origin}${href}" }
+    let clean = if href.starts_with("./") { href[2..href.len()].clone() } else { href }
+    let base_path = path_of(base.clone())
+    "${origin}${dir_of(base_path)}${clean}"
+}
+
+/// True when a URL points at a static asset rather than a page.
+pub fn is_asset(url: str) -> bool {
+    let path = path_of(url.clone())
+    let cut = match find_opt(path.clone(), "?", 0) {
+        .Some(i) => i,
+        .None => path.len(),
+    }
+    let clean = path[0..cut].clone()
+    for ext in traffickit.crawl.asset_extensions() {
+        if clean.ends_with(ext) { return true }
+    }
+    false
+}
+
+/// True when both URLs share the same host.
+pub fn same_host(a: str, b: str) -> bool {
+    let ha = host_of(a)
+    let hb = host_of(b)
+    !ha.is_empty() && ha == hb
+}
+
+/// Every `<loc>` URL in a sitemap or sitemap index, in order, without duplicates.
+pub fn parse_sitemap(xml: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let mut_pos = 0
+    while mut_pos < xml.len() {
+        let open = match find_opt(xml.clone(), "<loc>", mut_pos) {
+            .Some(v) => v,
+            .None => break,
+        }
+        let start = open + 5
+        let close = match find_opt(xml.clone(), "</loc>", start) {
+            .Some(v) => v,
+            .None => break,
+        }
+        let url = xml[start..close].trim().clone()
+        if !url.is_empty() && !out.contains(url.clone()) { out.push(url) }
+        mut_pos = close + 6
+    }
+    out
+}
+
+priv fn scan_hrefs(html: str, pattern: str, quote: str, base: str, mut out: Vec<str>) {
+    let pos = 0
+    while pos < html.len() {
+        let at = match find_opt(html.clone(), pattern.clone(), pos) {
+            .Some(v) => v,
+            .None => break,
+        }
+        let start = at + pattern.len()
+        let close = match find_opt(html.clone(), quote.clone(), start) {
+            .Some(v) => v,
+            .None => break,
+        }
+        let raw = html[start..close].clone()
+        let url = resolve(base.clone(), raw)
+        if !url.is_empty() && same_host(url.clone(), base.clone()) && !is_asset(url.clone()) && !out.contains(url.clone()) {
+            out.push(url)
+        }
+        pos = close + 1
+    }
+}
+
+/// Same-host page links in an HTML page, in the order they appear, without duplicates.
+pub fn extract_links(html: str, base: str) -> Vec<str> {
+    let out: Vec<str> = []
+    scan_hrefs(html.clone(), "href=\"".clone(), "\"".clone(), base.clone(), mut out)
+    scan_hrefs(html.clone(), "href='".clone(), "'".clone(), base.clone(), mut out)
+    out
+}
+
+/// A copy of `items` in random order, deterministic for `seed` (Fisher-Yates).
+pub fn shuffle(items: Vec<str>, seed: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in items { out.push(x.clone()) }
+    let i = out.len()
+    while i > 1 {
+        let j = traffickit.rng.range(seed, "crawl.shuffle", i, 0, i - 1)
+        out.swap(i - 1, j)
+        i -= 1
+    }
+    out
+}
+
+test "URL helpers split host, origin and path" {
+    assert traffickit.crawl.host_of("https://example.com/a/b?c=1") == "example.com"
+    assert traffickit.crawl.host_of("http://sub.example.com") == "sub.example.com"
+    assert traffickit.crawl.origin_of("https://example.com/a") == "https://example.com"
+    assert traffickit.crawl.path_of("https://example.com/a/b?c=1") == "/a/b?c=1"
+    assert traffickit.crawl.path_of("https://example.com") == "/"
+    assert traffickit.crawl.strip_fragment("https://example.com/a#top") == "https://example.com/a"
+    assert traffickit.crawl.resolve("https://example.com/blog/post", "/about") == "https://example.com/about"
+    assert traffickit.crawl.resolve("https://example.com/blog/post", "next") == "https://example.com/blog/next"
+    assert traffickit.crawl.is_asset("https://example.com/app.js")
+    assert !traffickit.crawl.is_asset("https://example.com/pricing")
+}
+
+test "sitemap and HTML link extraction keep same-host pages only" {
+    let xml = "<urlset><url><loc>https://example.com/</loc></url><url><loc>https://example.com/pricing</loc></url><url><loc> https://example.com/about </loc></url></urlset>"
+    let pages = traffickit.crawl.parse_sitemap(xml)
+    assert pages.len() == 3
+    assert pages[1] == "https://example.com/pricing"
+    let html = "<a href=\"/pricing\">P</a><a href='about'>A</a><a href=\"https://other.com/x\">X</a><a href=\"/app.js\">J</a><a href=\"/pricing#top\">P2</a><a href=\"#top\">T</a>"
+    let links = traffickit.crawl.extract_links(html, "https://example.com/")
+    assert links.len() == 2
+    assert links[0] == "https://example.com/pricing"
+    assert links[1] == "https://example.com/about"
+}
+
+test "shuffle is deterministic and keeps every item" {
+    let pages: Vec<str> = ["a", "b", "c", "d", "e"]
+    let one = traffickit.crawl.shuffle(pages.clone(), 5)
+    let two = traffickit.crawl.shuffle(pages, 5)
+    assert one.len() == 5
+    for i in 0..5 { assert one[i] == two[i] }
+    let seen: Vec<str> = []
+    for x in one {
+        assert !seen.contains(x.clone())
+        seen.push(x.clone())
+    }
+}

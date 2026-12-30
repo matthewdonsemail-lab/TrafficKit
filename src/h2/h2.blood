@@ -1,0 +1,158 @@
+/// HTTP/2 fingerprint framework in Blood: client connection preface, SETTINGS, WINDOW_UPDATE,
+/// PRIORITY and a minimal literal HPACK header block (no Huffman, order preserved).
+namespace traffickit.h2
+
+priv fn w24(mut out: Vec<u8>, v: u64) {
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push((v & 255).to_u8())
+}
+
+priv fn w32(mut out: Vec<u8>, v: u64) {
+    out.push(((v >> 24) & 255).to_u8())
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push((v & 255).to_u8())
+}
+
+/// One HTTP/2 frame: 24-bit length, 8-bit type, 8-bit flags, 31-bit stream id, payload.
+pub fn frame(ty: u64, flags: u64, stream: u32, payload: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    w24(mut out, payload.len())
+    out.push((ty % 256).to_u8())
+    out.push((flags % 256).to_u8())
+    w32(mut out, stream.to_u64() & 0x7fffffff)
+    for b in payload { out.push(b) }
+    out
+}
+
+/// SETTINGS frame (type 0x04) with pairs for ids 1..6 from `settings`.
+pub fn settings_frame(settings: Vec<u64>) -> Vec<u8> {
+    let payload: Vec<u8> = []
+    for i in 0..settings.len() {
+        let id = i + 1
+        payload.push(((id >> 8) & 255).to_u8())
+        payload.push((id & 255).to_u8())
+        w32(mut payload, settings[i])
+    }
+    frame(4, 0, 0, payload)
+}
+
+/// WINDOW_UPDATE frame (type 0x08) for stream 0.
+pub fn window_update_frame(increment: u64) -> Vec<u8> {
+    let payload: Vec<u8> = []
+    w32(mut payload, increment & 0x7fffffff)
+    frame(8, 0, 0, payload)
+}
+
+/// PRIORITY frame (type 0x02): exclusive flag, dependency stream and weight.
+pub fn priority_frame(stream: u32, dep: u32, weight: u64) -> Vec<u8> {
+    let payload: Vec<u8> = []
+    w32(mut payload, dep.to_u64() & 0x7fffffff)
+    payload.push((weight % 256).to_u8())
+    frame(2, 0, stream, payload)
+}
+
+/// Byte literal of a short ASCII string (no escapes).
+priv fn ascii_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out
+}
+
+/// The browser HTTP/2 connection preface: magic, SETTINGS, WINDOW_UPDATE and PRIORITY frames.
+pub fn connection_preface(settings: Vec<u64>, window: u64, priorities: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in ascii_bytes("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n") { out.push(b) }
+    for b in settings_frame(settings) { out.push(b) }
+    if window > 0 {
+        for b in window_update_frame(window) { out.push(b) }
+    }
+    if priorities {
+        let streams: Vec<u32> = [3u32, 5u32, 7u32, 9u32, 11u32, 13u32]
+        for s in streams {
+            for b in priority_frame(s, 0, 255) { out.push(b) }
+        }
+    }
+    out
+}
+
+/// The standard HPACK static table index for an exact (name, value) pair, or 0 if none.
+priv fn static_exact(name: str, value: str) -> u64 {
+    if name == ":method" && value == "GET" { return 2 }
+    if name == ":method" && value == "POST" { return 3 }
+    if name == ":path" && value == "/" { return 4 }
+    if name == ":path" && value == "/index.html" { return 5 }
+    if name == ":scheme" && value == "http" { return 6 }
+    if name == ":scheme" && value == "https" { return 7 }
+    if name == "accept-encoding" && value == "gzip, deflate" { return 16 }
+    0
+}
+
+priv fn push_len(mut out: Vec<u8>, len: u64) {
+    if len < 127 {
+        out.push(len.to_u8())
+    } else {
+        out.push(127)
+        let rest = len - 127
+        out.push((rest & 127).to_u8())
+        out.push(((rest >> 7) & 127).to_u8())
+        out.push(((rest >> 14) & 127).to_u8())
+    }
+}
+
+priv fn push_hpack_str(mut out: Vec<u8>, s: str) {
+    push_len(mut out, s.len())
+    for i in 0..s.len() { out.push(s.byte(i)) }
+}
+
+/// Encode request headers as HPACK literals without indexing, in the given order.
+pub fn encode_headers(headers: Vec<Header>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for h in headers {
+        let idx = static_exact(h.name.clone(), h.value.clone())
+        if idx > 0 {
+            out.push((0x80 | idx).to_u8())
+        } else {
+            out.push(0)
+            push_hpack_str(mut out, h.name.clone())
+            push_hpack_str(mut out, h.value.clone())
+        }
+    }
+    out
+}
+
+/// HEADERS frame (type 0x01) with END_HEADERS and END_STREAM flags.
+pub fn headers_frame(stream: u32, headers: Vec<Header>) -> Vec<u8> {
+    frame(1, 5, stream, encode_headers(headers))
+}
+
+test "frames carry the right length, type and stream" {
+    let f = settings_frame([65536, 0, 1000, 6291456, 16384, 262144])
+    assert f.len() == 9 + 36
+    assert f[3] == 4
+    assert f[0] == 0 && f[1] == 0 && f[2] == 36
+    let w = window_update_frame(15663105)
+    assert w.len() == 13 && w[3] == 8
+    let p = priority_frame(3, 0, 255)
+    assert p.len() == 14 && p[3] == 2 && p[8] == 3
+    let pre = connection_preface([65536, 0, 1000, 6291456, 16384, 262144], 15663105, true)
+    assert pre.len() == 24 + 45 + 13 + 6 * 14
+    assert pre[0] == 80
+}
+
+test "headers are encoded in order and static entries use indexed form" {
+    let hs: Vec<Header> = [
+        Header { name: ":method", value: "GET" },
+        Header { name: ":authority", value: "example.com" },
+        Header { name: ":path", value: "/" },
+        Header { name: ":scheme", value: "https" },
+        Header { name: "referer", value: "https://www.google.com/" },
+    ]
+    let block = encode_headers(hs.clone())
+    assert block[0] == 0x82
+    let f = headers_frame(1, hs)
+    assert f.len() == 9 + block.len()
+    assert f[3] == 1
+    assert f[4] == 5
+}

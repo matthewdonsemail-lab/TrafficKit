@@ -1,0 +1,42 @@
+/// A User Agent Profile (UAP): what one visitor looks like and how it behaves.
+namespace traffickit.profile
+
+@derive(std.Json)
+pub struct UserAgentProfile {
+    pub id: str,
+    pub fingerprint_id: str,
+    pub browser: str,
+    pub os: str,
+    pub device: str,
+    pub user_agent: str,
+    pub platform: str,
+    pub locale: str,
+    pub timezone: str,
+    /// Browser window size.
+    pub viewport_w: u64,
+    pub viewport_h: u64,
+    /// Screen size; for desktops it is larger than the window.
+    pub screen_w: u64,
+    pub screen_h: u64,
+    pub device_memory_gb: u64,
+    pub hardware_concurrency: u64,
+    /// 5 for touch devices, 0 for desktops.
+    pub touch_points: u64,
+    /// Seed for 2D canvas noise, so two visitors with one UA still differ.
+    pub canvas_noise: u64,
+    pub webgl_vendor: str,
+    pub webgl_renderer: str,
+    /// Dwell time range on a page, in milliseconds.
+    pub dwell_min_ms: u64,
+    pub dwell_max_ms: u64,
+    pub scroll_min_pct: u64,
+    pub scroll_max_pct: u64,
+    /// Pages viewed in one session.
+    pub pages_min: u64,
+    pub pages_max: u64,
+    /// Chance that a visitor leaves after one page, in percent.
+    pub bounce_pct: u64,
+    /// How the visit started: `google_organic` or `direct`.
+    pub referrer_style: str,
+    pub source: str,
+}

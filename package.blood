@@ -1,0 +1,17 @@
+/// TrafficKit: browser-profile traffic planning for one target site.
+/// Layout, module naming and schema follow CyberGTM (one folder per area, types and constants in their own files).
+Package {
+    name: "traffickit"
+    version: "0.1.0"
+    toolchain: "0.0.26"
+    src: "src"
+    entry: "traffickit.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

@@ -1,0 +1,135 @@
+/// Derive a varied User Agent Profile from a fingerprint and a seed.
+///
+/// The fingerprint fixes the browser identity (UA, platform, locale, TLS profile). The seed adds
+/// per-visitor variation that a real browser would also carry: screen size, memory, CPU threads,
+/// canvas noise, WebGL strings, dwell time, scroll depth and session length.
+namespace traffickit.profile
+
+priv fn is_touch(device: str) -> bool {
+    device == "mobile" || device == "tablet"
+}
+
+priv fn webgl_vendor(fp: traffickit.fingerprint.Fingerprint) -> str {
+    match fp.os {
+        "macos" | "ios" => "Apple Inc."
+        "android" => "Qualcomm"
+        _ => {
+            if fp.browser == "firefox" { "Mozilla" } else { "Google Inc. (NVIDIA)" }
+        }
+    }
+}
+
+priv fn webgl_renderer(fp: traffickit.fingerprint.Fingerprint) -> str {
+    match fp.os {
+        "macos" => "Apple M2"
+        "ios" => "Apple GPU"
+        "android" => "Adreno (TM) 740"
+        "linux" => "Mesa Intel(R) UHD Graphics 620"
+        _ => {
+            if fp.browser == "firefox" { "WebRenderer (NVIDIA GeForce RTX 3060)" } else { "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)" }
+        }
+    }
+}
+
+priv fn memory_choices(touch: bool) -> Vec<u64> {
+    if touch { [4u64, 6u64, 8u64].to_vec() } else { [4u64, 8u64, 16u64].to_vec() }
+}
+
+priv fn threads_choices() -> Vec<u64> {
+    [4u64, 8u64, 12u64, 16u64].to_vec()
+}
+
+/// One profile for `fp` and `seed`. The same inputs always give the same profile.
+pub fn derive(fp: traffickit.fingerprint.Fingerprint, seed: u64) -> UserAgentProfile {
+    let touch = is_touch(fp.device.clone())
+    let mem = memory_choices(touch)
+    let mem_i = traffickit.rng.index(seed, "uap.memory", 0, mem.len())
+    let thr = threads_choices()
+    let thr_i = traffickit.rng.index(seed, "uap.threads", 0, thr.len())
+    let screen_w = if touch { fp.viewport_w } else { fp.viewport_w + traffickit.rng.range(seed, "uap.screen_w", 0, 240, 420) }
+    let screen_h = if touch { fp.viewport_h } else { fp.viewport_h + traffickit.rng.range(seed, "uap.screen_h", 0, 80, 200) }
+    let dwell_min = if touch {
+        traffickit.profile.MOBILE_DWELL_MIN_MS + traffickit.rng.range(seed, "uap.dwell_min", 0, 0, 4000)
+    } else {
+        traffickit.profile.DESKTOP_DWELL_MIN_MS + traffickit.rng.range(seed, "uap.dwell_min", 0, 0, 8000)
+    }
+    let dwell_span = if touch {
+        traffickit.profile.MOBILE_DWELL_SPAN_MS
+    } else {
+        traffickit.profile.DESKTOP_DWELL_SPAN_MS
+    }
+    let dwell_max = dwell_min + traffickit.rng.range(seed, "uap.dwell_max", 0, dwell_span / 3, dwell_span)
+    let scroll_min = traffickit.rng.range(seed, "uap.scroll_min", 0, 25, 45)
+    let scroll_max = traffickit.rng.range(seed, "uap.scroll_max", 0, 60, 98)
+    let pages_min = traffickit.rng.range(seed, "uap.pages_min", 0, 2, 4)
+    let pages_max = pages_min + traffickit.rng.range(seed, "uap.pages_max", 0, 2, 6)
+    let bounce = traffickit.rng.range(seed, "uap.bounce", 0, 12, 42)
+    let id_bytes = traffickit.rng.bytes(seed, "uap.id", 0)
+    let id_hex = traffickit.rng.hex(id_bytes)
+    let short = id_hex[0..12].clone()
+    UserAgentProfile {
+        id: "uap-${fp.id.clone()}-${short}",
+        fingerprint_id: fp.id.clone(),
+        browser: fp.browser.clone(),
+        os: fp.os.clone(),
+        device: fp.device.clone(),
+        user_agent: fp.user_agent.clone(),
+        platform: fp.platform.clone(),
+        locale: fp.locale.clone(),
+        timezone: fp.timezone.clone(),
+        viewport_w: fp.viewport_w,
+        viewport_h: fp.viewport_h,
+        screen_w: screen_w,
+        screen_h: screen_h,
+        device_memory_gb: mem[mem_i],
+        hardware_concurrency: thr[thr_i],
+        touch_points: if touch { 5 } else { 0 },
+        canvas_noise: traffickit.rng.range(seed, "uap.canvas", 0, 1, 999983),
+        webgl_vendor: webgl_vendor(fp.clone()),
+        webgl_renderer: webgl_renderer(fp.clone()),
+        dwell_min_ms: dwell_min,
+        dwell_max_ms: dwell_max,
+        scroll_min_pct: scroll_min,
+        scroll_max_pct: scroll_max,
+        pages_min: pages_min,
+        pages_max: pages_max,
+        bounce_pct: bounce,
+        referrer_style: "google_organic",
+        source: traffickit.profile.SOURCE,
+    }
+}
+
+/// `count` different variations of one fingerprint.
+pub fn variants(fp: traffickit.fingerprint.Fingerprint, count: u64, seed: u64) -> Vec<UserAgentProfile> {
+    let out: Vec<UserAgentProfile> = []
+    for i in 0..count {
+        out.push(derive(fp.clone(), seed + i * 104729))
+    }
+    out
+}
+
+test "a profile is deterministic and varies by seed" {
+    let store = traffickit.fingerprint.synth(1, 9, 10)
+    let fp = store.fingerprints[0].clone()
+    let a = traffickit.profile.derive(fp.clone(), 11)
+    let b = traffickit.profile.derive(fp.clone(), 11)
+    let c = traffickit.profile.derive(fp.clone(), 12)
+    assert a.id == b.id
+    assert a.screen_w == b.screen_w
+    assert a.canvas_noise == b.canvas_noise
+    assert a.id != c.id
+    assert a.dwell_min_ms < a.dwell_max_ms
+    assert a.scroll_min_pct < a.scroll_max_pct
+    assert a.pages_min <= a.pages_max
+    assert a.viewport_w > 0
+}
+
+test "mobile profiles have touch points and no screen offset" {
+    let store = traffickit.fingerprint.synth(1, 9, 10)
+    let all = traffickit.fingerprint.filter(store, traffickit.fingerprint.Scope { country: "", browser: "", device: "mobile" })
+    assert all.len() > 0
+    let p = traffickit.profile.derive(all[0].clone(), 3)
+    assert p.touch_points == 5
+    assert p.screen_w == p.viewport_w
+    assert p.screen_h == p.viewport_h
+}

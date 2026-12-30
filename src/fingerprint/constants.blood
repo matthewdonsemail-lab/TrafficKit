@@ -1,0 +1,11 @@
+/// Store paths and defaults for the fingerprint area.
+namespace traffickit.fingerprint
+
+/// The seeded fingerprint store, committed and refreshed by the GitHub Actions workflow.
+pub const STORE_PATH: str = "data/fingerprints.json"
+/// Upstream stores to merge, one `{ "url": "...", "format": "traffickit" }` per entry.
+pub const SOURCES_PATH: str = "data/sources.json"
+pub const STORE_VERSION: u64 = 1
+pub const DEFAULT_COUNT: u64 = 24
+pub const SOURCE_SEED: str = "seed/curl_cffi"
+pub const SOURCE_SYNTH: str = "synth/curl_cffi"

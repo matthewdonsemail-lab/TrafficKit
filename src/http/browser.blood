@@ -1,0 +1,138 @@
+/// The curl_cffi-style request layer in Blood: header order per browser, Sec-Fetch headers,
+/// Sec-CH-UA client hints for Chromium, and a full HTTP/1.1 request or HTTP/2 preface.
+namespace traffickit.http
+
+priv fn accept_for(browser: str) -> str {
+    if browser == "chrome" || browser == "edge" {
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"
+    } else {
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    }
+}
+
+priv fn header(name: str, value: str) -> traffickit.http.Header {
+    traffickit.http.Header { name: name.clone(), value: value.clone() }
+}
+
+/// Headers in the browser's order, with values from the fingerprint and profile.
+pub fn browser_headers(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.profile.UserAgentProfile, host: str, path: str, referer: str) -> Vec<traffickit.http.Header> {
+    let out: Vec<traffickit.http.Header> = []
+    let _ = uap
+    let _ = host
+    let _ = path
+    for name in fp.header_order {
+        if name == "sec-ch-ua" {
+            if !fp.sec_ch_ua.is_empty() { out.push(header(name, fp.sec_ch_ua.clone())) }
+        } else if name == "sec-ch-ua-mobile" {
+            if !fp.sec_ch_ua.is_empty() { out.push(header(name, fp.sec_ch_ua_mobile.clone())) }
+        } else if name == "sec-ch-ua-platform" {
+            if !fp.sec_ch_ua.is_empty() { out.push(header(name, fp.sec_ch_ua_platform.clone())) }
+        } else if name == "upgrade-insecure-requests" {
+            out.push(header(name, "1"))
+        } else if name == "user-agent" {
+            out.push(header(name, fp.user_agent.clone()))
+        } else if name == "accept" {
+            out.push(header(name, accept_for(fp.browser.clone())))
+        } else if name == "accept-language" {
+            out.push(header(name, fp.accept_language.clone()))
+        } else if name == "accept-encoding" {
+            out.push(header(name, "gzip, deflate, br, zstd"))
+        } else if name == "referer" {
+            if !referer.is_empty() { out.push(header(name, referer.clone())) }
+        } else if name == "sec-fetch-site" {
+            if referer.is_empty() { out.push(header(name, "none")) } else { out.push(header(name, "cross-site")) }
+        } else if name == "sec-fetch-mode" {
+            out.push(header(name, "navigate"))
+        } else if name == "sec-fetch-user" {
+            out.push(header(name, "?1"))
+        } else if name == "sec-fetch-dest" {
+            out.push(header(name, "document"))
+        } else if name == "connection" {
+            out.push(header(name, "keep-alive"))
+        } else if name == "priority" {
+            out.push(header(name, "u=0, i"))
+        }
+    }
+    out
+}
+
+/// Convert headers to HTTP/2 `:method`, `:authority`, `:path`, `:scheme` and the header list.
+pub fn h2_headers(method: str, host: str, path: str, headers: Vec<traffickit.http.Header>) -> Vec<traffickit.h2.Header> {
+    let out: Vec<traffickit.h2.Header> = []
+    out.push(traffickit.h2.Header { name: ":method", value: method.clone() })
+    out.push(traffickit.h2.Header { name: ":authority", value: host.clone() })
+    out.push(traffickit.h2.Header { name: ":path", value: path.clone() })
+    out.push(traffickit.h2.Header { name: ":scheme", value: "https" })
+    for h in headers {
+        out.push(traffickit.h2.Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    out
+}
+
+/// The HTTP/1.1 request text for a browser identity.
+pub fn request_text(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.profile.UserAgentProfile, target: str, referer: str) -> str {
+    let host = traffickit.crawl.host_of(target.clone())
+    let path = traffickit.crawl.path_of(target.clone())
+    let hs = browser_headers(fp.clone(), uap, host.clone(), path.clone(), referer)
+    let parts: Vec<str> = []
+    parts.push("GET ${path} HTTP/1.1\r\n")
+    parts.push("Host: ${host}\r\n")
+    for h in hs {
+        parts.push("${h.name}: ${h.value}\r\n")
+    }
+    parts.push("\r\n")
+    std.text.join(parts, "")
+}
+
+/// Raw HTTP/1.1 bytes for a browser identity.
+pub fn request_bytes(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.profile.UserAgentProfile, target: str, referer: str) -> Vec<u8> {
+    std.bytes.of_str(request_text(fp, uap, target, referer))
+}
+
+/// Build the full browser request: headers, HTTP/1.1 text, HTTP/2 preface and header block.
+pub fn build_request(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.profile.UserAgentProfile, target: str, referer: str) -> traffickit.http.BrowserRequest {
+    let host = traffickit.crawl.host_of(target.clone())
+    let path = traffickit.crawl.path_of(target.clone())
+    let hs = browser_headers(fp.clone(), uap.clone(), host.clone(), path.clone(), referer.clone())
+    let text = request_text(fp.clone(), uap, target.clone(), referer)
+    let pre = traffickit.h2.connection_preface(fp.h2_settings.clone(), fp.h2_window_update, fp.browser == "chrome" || fp.browser == "edge")
+    traffickit.http.BrowserRequest {
+        method: "GET",
+        target: target.clone(),
+        host: host.clone(),
+        path: path.clone(),
+        headers: hs,
+        http1_text: text,
+        http2_preface_hex: traffickit.rng.hex(pre),
+    }
+}
+
+test "Chromium headers follow the browser order and include client hints" {
+    let store = traffickit.fingerprint.synth(1, 12, 10)
+    let chrome = traffickit.fingerprint.filter(store.clone(), traffickit.fingerprint.Scope { country: "", browser: "chrome", device: "" })
+    assert chrome.len() > 0
+    let fp = chrome[0].clone()
+    let uap = traffickit.profile.derive(fp.clone(), 2)
+    let req = traffickit.http.build_request(fp.clone(), uap, "https://example.com/pricing?x=1", "https://www.google.com/search?q=pricing")
+    assert req.method == "GET"
+    assert req.host == "example.com"
+    assert req.path == "/pricing?x=1"
+    assert req.headers[0].name == "sec-ch-ua"
+    assert req.http1_text.starts_with("GET /pricing?x=1 HTTP/1.1\r\nHost: example.com\r\n")
+    assert req.http1_text.contains("referer: https://www.google.com/search?q=pricing")
+    assert req.http1_text.contains("sec-fetch-site: cross-site")
+    assert req.http2_preface_hex.starts_with("505249202a20485454502f322e30")
+}
+
+test "Firefox headers have no client hints and direct visits carry no Referer" {
+    let store = traffickit.fingerprint.synth(1, 12, 10)
+    let ff = traffickit.fingerprint.filter(store, traffickit.fingerprint.Scope { country: "", browser: "firefox", device: "" })
+    assert ff.len() > 0
+    let fp = ff[0].clone()
+    let uap = traffickit.profile.derive(fp.clone(), 2)
+    let req = traffickit.http.build_request(fp, uap, "https://example.com/", "")
+    assert req.headers[0].name == "user-agent"
+    assert !req.http1_text.contains("sec-ch-ua")
+    assert !req.http1_text.contains("referer:")
+    assert req.http1_text.contains("sec-fetch-site: none")
+}

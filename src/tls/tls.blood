@@ -1,0 +1,385 @@
+/// TLS ClientHello builder and JA3 / JA4-style digests.
+///
+/// The cipher lists, extension lists and their order follow the profiles that curl_cffi and
+/// curl-impersonate ship for Chrome, Safari, Firefox and Edge. The handshake message is assembled
+/// in Blood from the profile; no OpenSSL, curl or Python sits behind it.
+namespace traffickit.tls
+
+priv fn u16s(vals: [u16]) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for v in vals { out.push(v) }
+    out
+}
+
+priv fn u8s(vals: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for v in vals { out.push(v) }
+    out
+}
+
+priv fn strs(vals: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in vals { out.push(v.clone()) }
+    out
+}
+
+priv fn chrome_spec(name: str, mobile: bool) -> TlsSpec {
+    let settings: Vec<u64> = [65536, 0, 1000, 6291456, 16384, 262144]
+    let ciphers = if mobile {
+        u16s([4865, 4866, 4867, 49195, 49199, 49196, 49200, 52393, 52392, 49171, 49172, 156, 157, 47, 53])
+    } else {
+        u16s([4865, 4866, 4867, 49195, 49199, 49196, 49200, 52393, 52392, 49171, 49172, 156, 157, 47, 53])
+    }
+    TlsSpec {
+        name: name.clone(), browser: "chrome", grease: true,
+        cipher_suites: ciphers,
+        extensions: u16s([0, 23, 65281, 10, 11, 35, 16, 5, 13, 18, 51, 45, 43, 27, 17513, 65037, 17613]),
+        groups: u16s([29, 23, 24]),
+        point_formats: u8s([0]),
+        alpn: strs(["h2", "http/1.1"]),
+        h2_settings: settings,
+        h2_window: 15663105,
+    }
+}
+
+priv fn safari_spec(name: str, mobile: bool) -> TlsSpec {
+    let ciphers = if mobile {
+        u16s([4865, 4866, 4867, 49196, 49199, 52393, 52392, 49195, 49200, 49171, 49172, 156, 157, 47, 53])
+    } else {
+        u16s([4865, 4866, 4867, 49196, 49199, 52393, 52392, 49195, 49200, 49171, 49172, 156, 157, 47, 53])
+    }
+    TlsSpec {
+        name: name.clone(), browser: "safari", grease: false,
+        cipher_suites: ciphers,
+        extensions: u16s([0, 23, 65281, 10, 11, 35, 16, 5, 13, 18, 51, 45, 43, 27, 17513, 65037, 21]),
+        groups: u16s([29, 23, 24]),
+        point_formats: u8s([0]),
+        alpn: strs(["h2", "http/1.1"]),
+        h2_settings: [4096u64, 0u64, 100u64, 2097152u64, 16384u64, 262144u64].to_vec(),
+        h2_window: 10485760,
+    }
+}
+
+priv fn firefox_spec(name: str) -> TlsSpec {
+    TlsSpec {
+        name: name.clone(), browser: "firefox", grease: false,
+        cipher_suites: u16s([4865, 4867, 4866, 49196, 49195, 49200, 49199, 52393, 52392, 49172, 49171, 52394, 157, 156, 53, 47, 255]),
+        extensions: u16s([0, 23, 65281, 10, 11, 35, 16, 5, 13, 18, 51, 45, 43, 27, 28, 21, 41, 34]),
+        groups: u16s([29, 23, 24, 25]),
+        point_formats: u8s([0]),
+        alpn: strs(["h2", "http/1.1"]),
+        h2_settings: [65536u64, 0u64, 100u64, 12517376u64, 16384u64, 262144u64].to_vec(),
+        h2_window: 12517376,
+    }
+}
+
+priv fn edge_spec(name: str) -> TlsSpec {
+    let base = chrome_spec(name, false)
+    TlsSpec { browser: "edge", name: base.name.clone(), grease: base.grease, cipher_suites: base.cipher_suites.clone(),
+        extensions: base.extensions.clone(), groups: base.groups.clone(), point_formats: base.point_formats.clone(),
+        alpn: base.alpn.clone(), h2_settings: base.h2_settings.clone(), h2_window: base.h2_window }
+}
+
+/// The TLS profile for a curl_cffi target name. An unknown name falls back to `chrome154`.
+pub fn spec(name: str) -> TlsSpec {
+    match name {
+        "chrome154" => chrome_spec("chrome154", false),
+        "chrome152" | "chrome152_macos" => chrome_spec(name, false),
+        "chrome131_android" => chrome_spec("chrome131_android", true),
+        "edge101" => edge_spec("edge101"),
+        "safari270" => safari_spec("safari270", false),
+        "safari270_ios" => safari_spec("safari270_ios", true),
+        "firefox160" => firefox_spec("firefox160"),
+        _ => chrome_spec("chrome154", false),
+    }
+}
+
+/// The curl_cffi target names this build knows.
+pub fn profiles() -> Vec<str> {
+    strs(["chrome154", "chrome152_macos", "chrome131_android", "edge101", "safari270", "safari270_ios", "firefox160"])
+}
+
+priv fn w16(mut out: Vec<u8>, v: u64) {
+    out.push(((v >> 8) & 255).to_u8())
+    out.push((v & 255).to_u8())
+}
+
+priv fn w24(mut out: Vec<u8>, v: u64) {
+    out.push(((v >> 16) & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+    out.push((v & 255).to_u8())
+}
+
+priv fn put_bytes(mut out: Vec<u8>, bytes: Vec<u8>) {
+    for b in bytes { out.push(b) }
+}
+
+priv fn ext_raw(ty: u64, body: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    w16(mut out, ty)
+    w16(mut out, body.len())
+    put_bytes(mut out, body)
+    out
+}
+
+priv fn ext_sni(host: str) -> Vec<u8> {
+    let body: Vec<u8> = []
+    let hlen = host.len()
+    w16(mut body, hlen + 3)
+    body.push(0)
+    w16(mut body, hlen)
+    for i in 0..hlen { body.push(host.byte(i)) }
+    ext_raw(0, body)
+}
+
+priv fn ext_u16s(ty: u64, prefix: Vec<u16>, vals: Vec<u16>) -> Vec<u8> {
+    let list: Vec<u16> = []
+    for p in prefix { list.push(p) }
+    for v in vals { list.push(v) }
+    let body: Vec<u8> = []
+    w16(mut body, list.len() * 2)
+    for v in list { w16(mut body, v.to_u64()) }
+    ext_raw(ty, body)
+}
+
+priv fn ext_point_formats(formats: Vec<u8>) -> Vec<u8> {
+    let body: Vec<u8> = []
+    body.push(formats.len().to_u8())
+    for f in formats { body.push(f) }
+    ext_raw(11, body)
+}
+
+priv fn ext_alpn(alpns: Vec<str>) -> Vec<u8> {
+    let list: Vec<u8> = []
+    for a in alpns {
+        list.push(a.len().to_u8())
+        for i in 0..a.len() { list.push(a.byte(i)) }
+    }
+    let body: Vec<u8> = []
+    w16(mut body, list.len())
+    put_bytes(mut body, list)
+    ext_raw(16, body)
+}
+
+priv fn ext_supported_versions() -> Vec<u8> {
+    let body: Vec<u8> = [2, 3, 4]
+    ext_raw(43, body)
+}
+
+priv fn ext_signature_algorithms() -> Vec<u8> {
+    let body: Vec<u8> = []
+    let algs: Vec<u16> = [1027, 2052, 1025, 1283, 2053, 1281, 2054, 1537]
+    w16(mut body, algs.len() * 2)
+    for a in algs { w16(mut body, a.to_u64()) }
+    ext_raw(13, body)
+}
+
+priv fn ext_status_request() -> Vec<u8> {
+    ext_raw(5, [1u8, 0, 0, 0, 0].to_vec())
+}
+
+priv fn ext_renegotiation() -> Vec<u8> {
+    ext_raw(65281, [0u8].to_vec())
+}
+
+priv fn ext_compress_cert() -> Vec<u8> {
+    ext_raw(27, [2u8, 0, 2].to_vec())
+}
+
+priv fn ext_key_share(seed: u64) -> Vec<u8> {
+    let share = traffickit.rng.bytes(seed, "tls.key_share", 0)
+    let body: Vec<u8> = []
+    w16(mut body, 36)
+    w16(mut body, 29)
+    w16(mut body, 32)
+    for b in share { body.push(b) }
+    ext_raw(51, body)
+}
+
+priv fn ext_psk_modes() -> Vec<u8> {
+    ext_raw(45, [1u8, 1].to_vec())
+}
+
+priv fn ext_app_settings(spec: TlsSpec) -> Vec<u8> {
+    let body: Vec<u8> = []
+    w16(mut body, 2)
+    body.push(104)
+    body.push(50)
+    let ids: Vec<u64> = [1, 2, 3, 4, 5, 6]
+    for i in 0..ids.len() {
+        w16(mut body, ids[i])
+        w16(mut body, spec.h2_settings.get(i) ?? 0)
+    }
+    ext_raw(17613, body)
+}
+
+priv fn ext_for(ty: u64, spec: TlsSpec, host: str, seed: u64) -> Vec<u8> {
+    match ty {
+        0 => ext_sni(host),
+        5 => ext_status_request(),
+        10 => {
+            let body: Vec<u8> = []
+            let mut_groups: Vec<u16> = []
+            if spec.grease { mut_groups.push(2570) }
+            for g in spec.groups { mut_groups.push(g) }
+            w16(mut body, mut_groups.len() * 2)
+            for g in mut_groups { w16(mut body, g.to_u64()) }
+            ext_raw(10, body)
+        }
+        11 => ext_point_formats(spec.point_formats.clone()),
+        13 => ext_signature_algorithms(),
+        16 => ext_alpn(spec.alpn.clone()),
+        18 | 23 | 35 | 21 => ext_raw(ty, []),
+        27 => ext_compress_cert(),
+        43 => ext_supported_versions(),
+        45 => ext_psk_modes(),
+        51 => ext_key_share(seed),
+        65281 => ext_renegotiation(),
+        17513 => {
+            let body: Vec<u8> = []
+            w16(mut body, 3)
+            body.push(2)
+            body.push(104)
+            body.push(50)
+            ext_raw(17513, body)
+        }
+        17613 => ext_app_settings(spec),
+        _ => ext_raw(ty, []),
+    }
+}
+
+/// Build the TLS 1.3 ClientHello handshake message for a profile, SNI host and seed.
+pub fn client_hello(spec: TlsSpec, host: str, seed: u64) -> Vec<u8> {
+    let body: Vec<u8> = []
+    w16(mut body, 771)
+    let random = traffickit.rng.bytes(seed, "tls.client_random", 0)
+    for b in random { body.push(b) }
+    body.push(32)
+    let session = traffickit.rng.bytes(seed, "tls.session_id", 1)
+    for b in session { body.push(b) }
+    let ciphers: Vec<u16> = []
+    if spec.grease { ciphers.push(14906) }
+    for c in spec.cipher_suites { ciphers.push(c) }
+    w16(mut body, ciphers.len() * 2)
+    for c in ciphers { w16(mut body, c.to_u64()) }
+    body.push(1)
+    body.push(0)
+    let exts: Vec<u8> = []
+    if spec.grease {
+        put_bytes(mut exts, ext_raw(19018, []))
+    }
+    for t in spec.extensions {
+        put_bytes(mut exts, ext_for(t.to_u64(), spec, host, seed))
+    }
+    w16(mut body, exts.len())
+    put_bytes(mut body, exts)
+    let out: Vec<u8> = []
+    out.push(1)
+    w24(mut out, body.len())
+    put_bytes(mut out, body)
+    out
+}
+
+priv fn dec_u16(vals: Vec<u16>) -> str {
+    let parts: Vec<str> = []
+    for v in vals { parts.push("${v}") }
+    std.text.join(parts, "-")
+}
+
+priv fn dec_u8(vals: Vec<u8>) -> str {
+    let parts: Vec<str> = []
+    for v in vals { parts.push("${v}") }
+    std.text.join(parts, "-")
+}
+
+/// The JA3 string: version, ciphers, extensions, groups, point formats (GREASE excluded).
+pub fn ja3_string(spec: TlsSpec) -> str {
+    "771,${dec_u16(spec.cipher_suites)},${dec_u16(spec.extensions)},${dec_u16(spec.groups)},${dec_u8(spec.point_formats)}"
+}
+
+/// The JA3 digest (MD5 over the JA3 string), lower-case hex.
+pub fn ja3(spec: TlsSpec) -> str {
+    let text = ja3_string(spec)
+    let bytes = std.bytes.of_str(text)
+    traffickit.rng.hex(std.crypto.md5(bytes))
+}
+
+priv fn two_digits(n: u64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+priv fn alpn_tag(alpns: Vec<str>) -> str {
+    if alpns.is_empty() { return "00" }
+    if alpns[0] == "h2" { return "h2" }
+    if alpns[0] == "http/1.1" { return "h1" }
+    "00"
+}
+
+priv fn sorted_hex_u16(vals: Vec<u16>) -> str {
+    let sorted: Vec<u16> = []
+    for v in vals { sorted.push(v) }
+    sorted.sort()
+    let parts: Vec<str> = []
+    for v in sorted { parts.push(traffickit.rng.hex_u16(v)) }
+    std.text.join(parts, ",")
+}
+
+/// A JA4-style digest: `t13d<ciphers><extensions><alpn>_<cipher hash>_<extension hash>`.
+/// The shape follows FoxIO JA4. The hash input is this builder's own sorted list, so it is a
+/// TrafficKit variant, not a byte-identical clone of JA4+.
+pub fn ja4(spec: TlsSpec) -> str {
+    let exts: Vec<u16> = []
+    for t in spec.extensions { exts.push(t) }
+    let cipher_count = spec.cipher_suites.len()
+    let ext_count = spec.extensions.len() + if spec.grease { 1u64 } else { 0u64 }
+    let head = "t13d${two_digits(cipher_count)}${two_digits(ext_count)}${alpn_tag(spec.alpn.clone())}"
+    let cipher_hash = traffickit.rng.hex(std.crypto.sha256(std.bytes.of_str(sorted_hex_u16(spec.cipher_suites.clone()))))
+    let mut_exts: Vec<u16> = []
+    for t in exts { mut_exts.push(t) }
+    if spec.grease { mut_exts.push(19018) }
+    mut_exts.sort()
+    let ext_parts: Vec<str> = []
+    for t in mut_exts { ext_parts.push(traffickit.rng.hex_u16(t)) }
+    let ext_input = "${std.text.join(ext_parts, ",")},${alpn_tag(spec.alpn.clone())}"
+    let ext_hash = traffickit.rng.hex(std.crypto.sha256(std.bytes.of_str(ext_input)))
+    let cipher_part = cipher_hash[0..12].clone()
+    let ext_part = ext_hash[0..12].clone()
+    "${head}_${cipher_part}_${ext_part}"
+}
+
+/// The digests and byte length for a profile, for `traffickit tls`.
+pub fn digest(name: str) -> TlsDigest {
+    let s = spec(name)
+    let hello = client_hello(s.clone(), "example.com", 1)
+    TlsDigest {
+        profile: s.name.clone(),
+        ja3_string: ja3_string(s.clone()),
+        ja3: ja3(s.clone()),
+        ja4: ja4(s.clone()),
+        hello_len: hello.len(),
+    }
+}
+
+test "each profile builds a valid ClientHello handshake message" {
+    for name in profiles() {
+        let s = spec(name)
+        let hello = client_hello(s.clone(), "example.com", 42)
+        assert hello.len() > 200
+        assert hello[0] == 1
+        let body_len = (hello[1].to_u64() << 16) | (hello[2].to_u64() << 8) | hello[3].to_u64()
+        assert body_len + 4 == hello.len()
+        assert s.h2_settings.len() == 6
+    }
+}
+
+test "JA3 and JA4 match the profile tables" {
+    let c = spec("chrome154")
+    assert ja3_string(c.clone()).starts_with("771,4865-4866-4867")
+    assert ja3(c.clone()).len() == 32
+    let d = ja4(c)
+    assert d.starts_with("t13d15")
+    assert d.len() == 36
+    let f = spec("firefox160")
+    assert !f.grease
+    assert ja4(f.clone()).contains("h2")
+}

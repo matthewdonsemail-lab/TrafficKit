@@ -1,0 +1,72 @@
+/// Crypto-driven pacing: spread visits over a time span of hours, one visit per equal slot,
+/// with jitter from a keyed BLAKE3 stream. No burst and no two visits in the same second.
+namespace traffickit.pacing
+
+/// `count` visit times (unix seconds) in `[start, start + window_secs)`, in order.
+/// Each visit sits in its own equal slot; its exact second comes from keyed BLAKE3.
+pub fn schedule(count: u64, start: i64, window_secs: u64, seed: u64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if count == 0 || window_secs == 0 { return out }
+    let slot = window_secs / count
+    if slot == 0 {
+        // More visits than seconds in the window: one per second from the start.
+        for i in 0..count {
+            out.push(start + i.to_i64())
+        }
+        return out
+    }
+    for i in 0..count {
+        let jitter = traffickit.rng.range(seed, traffickit.pacing.JITTER_SALT, i, 0, slot - 1)
+        let offset = i * slot + jitter
+        out.push(start + offset.to_i64())
+    }
+    out
+}
+
+/// The number of whole hours a time span covers, rounded up at least to 1.
+pub fn hours_of(times: Vec<i64>) -> u64 {
+    if times.len() < 2 { return 1 }
+    let first = times[0]
+    let last = times[times.len() - 1]
+    let span: u64 = (last - first).to_u64()
+    let h = (span + 3599) / 3600
+    if h == 0 { 1 } else { h }
+}
+
+/// The smallest gap between two visits, in seconds.
+pub fn min_gap(times: Vec<i64>) -> i64 {
+    if times.len() < 2 { return 0 }
+    let best: i64 = times[1] - times[0]
+    for i in 1..times.len() {
+        let gap = times[i] - times[i - 1]
+        if gap < best { best = gap }
+    }
+    best
+}
+
+test "schedule spreads visits over the span without bursts" {
+    let start: i64 = 1_800_000_000
+    let window: u64 = 12 * 3600
+    let times = traffickit.pacing.schedule(60, start, window, 7)
+    assert times.len() == 60
+    assert times[0] >= start
+    assert times[59] < start + window.to_i64()
+    for i in 1..times.len() {
+        assert times[i] > times[i - 1]
+    }
+    assert traffickit.pacing.min_gap(times.clone()) >= 1
+    let hours = traffickit.pacing.hours_of(times.clone())
+    assert hours >= 11 && hours <= 12
+    let again = traffickit.pacing.schedule(60, start, window, 7)
+    for i in 0..60 { assert times[i] == again[i] }
+    let other = traffickit.pacing.schedule(60, start, window, 8)
+    assert other[0] != times[0] || other[1] != times[1]
+}
+
+test "zero visits and short windows stay safe" {
+    let none = traffickit.pacing.schedule(0, 100, 3600, 1)
+    assert none.len() == 0
+    let tiny = traffickit.pacing.schedule(5, 100, 3, 1)
+    assert tiny.len() == 5
+    assert tiny[0] == 100 && tiny[1] == 101 && tiny[4] == 104
+}

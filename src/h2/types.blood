@@ -1,0 +1,18 @@
+/// HTTP/2 frame and header types for the browser preface builder.
+namespace traffickit.h2
+
+@derive(std.Json)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+/// What a browser sends before the first request, as checked by HTTP/2 fingerprinting:
+/// the connection preface, SETTINGS pairs, WINDOW_UPDATE, PRIORITY frames and header order.
+@derive(std.Json)
+pub struct Preface {
+    pub settings: Vec<u64>,
+    pub window_update: u64,
+    pub priority_streams: Vec<u32>,
+    pub preface: Vec<u8>,
+}

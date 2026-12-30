@@ -1,0 +1,257 @@
+# TrafficKit's schema: the one source for tables, MCP tool calls, hooks and actions.
+#
+# It follows the shape used across REPOS/CyberGTM (enums, tables, mcp tools), REPOS/CyberKit
+# and REPOS/BreachKit (schema.yml actions with toolsTouched and constraints) and REPOS/log
+# (agent hooks with SessionStart / PreToolUse / PostToolUse / Stop).
+#
+# Blood is the only runtime here: the CLI in src/ implements each action; the MCP and hook
+# blocks name the CLI command each tool or hook calls. src/generated/tools.blood holds the
+# TOOL_* constants this file defines. Edit here first, then tools.blood.
+version: 1
+
+enums:
+  fingerprint_state: [fresh, stale, retired]
+  plan_state: [planned, running, done, stopped]
+  visit_state: [planned, sent, ok, failed, skipped]
+  visit_source: [google, direct]
+  run_state: [queued, running, done, failed]
+
+tables:
+  fingerprints:
+    columns:
+      id: {type: text, pk: true}
+      browser: {type: text}
+      version: {type: text}
+      engine: {type: text}
+      os: {type: text}
+      device: {type: text}
+      country: {type: text}
+      locale: {type: text}
+      accept_language: {type: text}
+      timezone: {type: text}
+      user_agent: {type: text}
+      platform: {type: text}
+      sec_ch_ua: {type: text, default: "''"}
+      sec_ch_ua_mobile: {type: text, default: "''"}
+      sec_ch_ua_platform: {type: text, default: "''"}
+      viewport_w: {type: integer}
+      viewport_h: {type: integer}
+      tls_profile: {type: text}
+      ja3: {type: text}
+      ja4: {type: text}
+      h2_settings: {type: text}
+      h2_window_update: {type: integer}
+      header_order: {type: text}
+      source: {type: text}
+      refreshed_at: {type: integer}
+      state: {type: text, enum: fingerprint_state, default: fresh}
+
+  profiles:
+    columns:
+      id: {type: text, pk: true}
+      fingerprint_id: {type: text, ref: fingerprints.id}
+      screen_w: {type: integer}
+      screen_h: {type: integer}
+      device_memory_gb: {type: integer}
+      hardware_concurrency: {type: integer}
+      touch_points: {type: integer}
+      canvas_noise: {type: integer}
+      webgl_vendor: {type: text}
+      webgl_renderer: {type: text}
+      dwell_min_ms: {type: integer}
+      dwell_max_ms: {type: integer}
+      scroll_min_pct: {type: integer}
+      scroll_max_pct: {type: integer}
+      pages_min: {type: integer}
+      pages_max: {type: integer}
+      bounce_pct: {type: integer}
+      referrer_style: {type: text}
+      source: {type: text}
+
+  plans:
+    columns:
+      id: {type: text, pk: true}
+      target: {type: text}
+      host: {type: text}
+      generated_at: {type: integer}
+      start: {type: integer}
+      window_secs: {type: integer}
+      seed: {type: integer}
+      country: {type: text, default: "''"}
+      browser: {type: text, default: "''"}
+      visits: {type: integer, default: "0"}
+      state: {type: text, enum: plan_state, default: planned}
+
+  pages:
+    columns:
+      id: {type: integer, pk: true, autoincrement: true}
+      plan_id: {type: text, ref: plans.id}
+      ord: {type: integer}
+      url: {type: text}
+      path: {type: text}
+
+  referrers:
+    columns:
+      id: {type: integer, pk: true, autoincrement: true}
+      plan_id: {type: text, ref: plans.id}
+      country: {type: text}
+      google_domain: {type: text}
+      query: {type: text}
+      referer: {type: text}
+      landing: {type: text}
+
+  visits:
+    columns:
+      seq: {type: integer, pk: true, autoincrement: true}
+      plan_id: {type: text, ref: plans.id}
+      n: {type: integer}
+      at: {type: integer}
+      session: {type: text}
+      visitor: {type: text}
+      page: {type: text}
+      landing: {type: text}
+      referer: {type: text}
+      query: {type: text}
+      source: {type: text, enum: visit_source, default: google}
+      fingerprint_id: {type: text, ref: fingerprints.id}
+      profile_id: {type: text, ref: profiles.id}
+      country: {type: text}
+      state: {type: text, enum: visit_state, default: planned}
+      http_status: {type: integer, default: "0"}
+      note: {type: text, default: "''"}
+
+  runs:
+    columns:
+      id: {type: integer, pk: true, autoincrement: true}
+      kind: {type: text}
+      seed: {type: integer, default: "0"}
+      started_at: {type: integer}
+      ended_at: {type: integer, default: "0"}
+      state: {type: text, enum: run_state, default: queued}
+      note: {type: text, default: "''"}
+
+indexes:
+  - "CREATE INDEX fingerprints_country ON fingerprints(country, browser)"
+  - "CREATE INDEX visits_plan ON visits(plan_id, at)"
+  - "CREATE INDEX visits_fingerprint ON visits(fingerprint_id)"
+  - "CREATE INDEX referrers_plan ON referrers(plan_id)"
+
+# MCP tools. Each tool maps to one CLI entry point in src/app/main.blood.
+# `required` drives the argument check; `command` is the CLI call the tool wraps.
+mcp:
+  tools:
+    fingerprintsSummary:
+      required: [country]
+      props: {country: string, browser: string, device: string, json: boolean}
+      command: "traffickit fingerprints --country {country} --browser {browser} --device {device}"
+    fingerprintsRefresh:
+      required: [seed]
+      props: {seed: integer, count: integer, from: string}
+      command: "traffickit fingerprints --synth --seed {seed} --count {count} --from {from}"
+    profileDerive:
+      required: [fingerprint_id]
+      props: {fingerprint_id: string, variant: integer}
+      command: "traffickit profile {fingerprint_id} --variant {variant}"
+    tlsDigest:
+      required: [profile]
+      props: {profile: string, host: string}
+      command: "traffickit tls {profile} {host}"
+    pagesList:
+      required: [file]
+      props: {file: string, url: string, html: boolean, json: boolean}
+      command: "traffickit pages {file} --url {url}"
+    trafficPlan:
+      required: [target, sitemap]
+      props: {target: string, sitemap: string, pages: string, count: integer, country: string, browser: string, device: string, hours: integer, start: integer, seed: integer, out: string, brief: boolean}
+      command: "traffickit plan {target} --sitemap {sitemap} --count {count} --country {country} --hours {hours} --seed {seed} --out {out}"
+    trafficCrawl:
+      required: [plan]
+      props: {plan: string, live: boolean, limit: integer}
+      command: "traffickit crawl {plan} --limit {limit}"
+
+# Agent hooks, in the shape REPOS/log uses (.agents/hooks.json):
+# events name a trigger, matcher is a command/tool regex, command runs through the Blood CLI.
+# The CLI commands below exist today; the hook host (agent plugin) is what calls them.
+hooks:
+  log_hooks:
+    SessionStart:
+      - type: command
+        command: "./traffickit.exe version"
+        timeout: 10
+        purpose: "confirm the Blood binary and schema constants are present"
+    PreToolUse:
+      - matcher: "mcp_traffickit_trafficCrawl"
+        type: command
+        command: "./traffickit.exe crawl data/plan.example.json"
+        timeout: 30
+        purpose: "always print the dry-run plan first; a live crawl needs --live on purpose"
+    PostToolUse:
+      - matcher: "mcp_traffickit_fingerprintsRefresh|run_command"
+        type: command
+        command: "./traffickit.exe fingerprints --json"
+        timeout: 30
+        purpose: "report the store size and country counts after a refresh"
+    Stop:
+      - type: command
+        command: "./traffickit.exe version"
+        timeout: 10
+        purpose: "final check that the CLI still answers"
+
+# Tool calls (actions), in the shape REPOS/CyberKit schema.yml uses: what each call is meant
+# to do, its entry, its run line, what it writes and the constraints that keep it bounded.
+actions:
+  - name: refreshFingerprints
+    meantToDo: "synthesize a fresh fingerprint store from the curl_cffi templates (and optionally merge an upstream store) so fingerprints vary by country, browser and device"
+    entry: src/app/main.blood -> do_fingerprints
+    run: "traffickit fingerprints --synth --seed {seed} --count {count}"
+    writes: data/fingerprints.json
+    tablesTouched: [fingerprints, runs]
+    constraints:
+      deterministicSeeds: true
+      onlyVendoredTemplates: true
+      note: "runs in .github/workflows/fingerprints.yml on a schedule; the seed is the run number, so each run produces a different set"
+
+  - name: scopeFingerprints
+    meantToDo: "filter and count the store by country, browser and device before any plan uses them"
+    entry: src/app/main.blood -> do_fingerprints
+    run: "traffickit fingerprints --country {country} --browser {browser} --device {device}"
+    tablesTouched: [fingerprints]
+    constraints:
+      readOnly: true
+      neverPrintsSecrets: true
+
+  - name: discoverPages
+    meantToDo: "read a sitemap or saved HTML file and keep same-host page URLs, without assets or fragments"
+    entry: src/app/main.blood -> do_pages, src/crawl/crawl.blood
+    run: "traffickit pages {file} --url {url}"
+    tablesTouched: [pages]
+    constraints:
+      sameHostOnly: true
+      skipAssets: true
+      neverCallsNetwork: true
+
+  - name: planTraffic
+    meantToDo: "build a seeded crawl plan: pages in random order, one UAP profile per visit, country-matched Google referrer and landing markers, and visit times spread over hours by keyed BLAKE3 pacing"
+    entry: src/app/main.blood -> do_plan, src/traffic/traffic.blood
+    run: "traffickit plan {target} --sitemap {file} --count {count} --country {country} --hours {hours} --seed {seed} --out {out}"
+    writes: data/plan.example.json (or --out path)
+    tablesTouched: [plans, pages, referrers, visits]
+    constraints:
+      deterministicForSeed: true
+      singleTargetHost: true
+      googleSourceOnly: true
+      note: "the plan is data; nothing is sent by this action"
+
+  - name: crawlPlan
+    meantToDo: "send the visits of a saved plan with browser-ordered headers through the Blood HTTP client"
+    entry: src/app/main.blood -> do_crawl, src/http/browser.blood
+    run: "traffickit crawl {plan} --live --limit {limit}"
+    tablesTouched: [visits, runs]
+    constraints:
+      dryRunByDefault: true
+      liveRequiresFlag: true
+      getOnly: true
+      oneHostOnly: true
+      noFormsNoAuth: true
+      respectsRobotsTxt: false
+      note: "live requests use pkg/http (Blood's own HTTP client); the custom TLS ClientHello builder is not yet wired into the socket layer, see DOCS/curl_cffi/PORT_NOTES.md"

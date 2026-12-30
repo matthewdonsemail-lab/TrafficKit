@@ -1,0 +1,30 @@
+// Written from schema.yaml (mcp.tools). Keep in step when schema.yaml changes.
+namespace traffickit.generated
+
+// MCP tool names defined by schema.yaml.
+pub const TOOL_FINGERPRINTS_SUMMARY: str = "fingerprintsSummary"
+pub const TOOL_FINGERPRINTS_REFRESH: str = "fingerprintsRefresh"
+pub const TOOL_PROFILE_DERIVE: str = "profileDerive"
+pub const TOOL_TLS_DIGEST: str = "tlsDigest"
+pub const TOOL_PAGES_LIST: str = "pagesList"
+pub const TOOL_TRAFFIC_PLAN: str = "trafficPlan"
+pub const TOOL_TRAFFIC_CRAWL: str = "trafficCrawl"
+
+// Action names defined by schema.yaml.
+pub const ACTION_REFRESH_FINGERPRINTS: str = "refreshFingerprints"
+pub const ACTION_SCOPE_FINGERPRINTS: str = "scopeFingerprints"
+pub const ACTION_DISCOVER_PAGES: str = "discoverPages"
+pub const ACTION_PLAN_TRAFFIC: str = "planTraffic"
+pub const ACTION_CRAWL_PLAN: str = "crawlPlan"
+
+// Hook event names defined by schema.yaml.
+pub const HOOK_SESSION_START: str = "SessionStart"
+pub const HOOK_PRE_TOOL_USE: str = "PreToolUse"
+pub const HOOK_POST_TOOL_USE: str = "PostToolUse"
+pub const HOOK_STOP: str = "Stop"
+
+test "schema constants are populated" {
+    assert traffickit.generated.TOOL_TRAFFIC_PLAN == "trafficPlan"
+    assert traffickit.generated.ACTION_CRAWL_PLAN == "crawlPlan"
+    assert traffickit.generated.HOOK_PRE_TOOL_USE == "PreToolUse"
+}

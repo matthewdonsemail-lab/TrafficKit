@@ -1,0 +1,9 @@
+/// Extensions that are assets, not pages, and are skipped when links are collected.
+namespace traffickit.crawl
+
+pub fn asset_extensions() -> Vec<str> {
+    let out: Vec<str> = []
+    let exts = [".css", ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".avif", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".pdf", ".zip", ".gz", ".tar", ".mp4", ".webm", ".mp3", ".wav", ".xml", ".json", ".rss", ".txt", ".map"]
+    for e in exts { out.push(e.clone()) }
+    out
+}

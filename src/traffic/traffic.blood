@@ -1,0 +1,202 @@
+/// Build a crawl traffic plan: target pages in random order, one browser profile per visit,
+/// a Google referrer matched to the fingerprint's country, and visits paced over hours.
+namespace traffickit.traffic
+
+priv fn clean_pages(pages_in: Vec<str>, target: str, host: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in pages_in {
+        let u = traffickit.crawl.strip_fragment(p.trim().clone())
+        if u.is_empty() { continue }
+        if traffickit.crawl.host_of(u.clone()) == host && !out.contains(u.clone()) {
+            out.push(u)
+        }
+    }
+    if out.is_empty() {
+        let root = traffickit.crawl.origin_of(target.clone())
+        if !root.is_empty() {
+            let with_slash = "${root}/"
+            out.push(with_slash)
+        }
+    }
+    out
+}
+
+priv fn shuffled_pool(pool: Vec<traffickit.fingerprint.Fingerprint>, seed: u64) -> Vec<traffickit.fingerprint.Fingerprint> {
+    let out: Vec<traffickit.fingerprint.Fingerprint> = []
+    for fp in pool { out.push(fp.clone()) }
+    let i = out.len()
+    while i > 1 {
+        let j = traffickit.rng.range(seed, "traffic.pool", i, 0, i - 1)
+        out.swap(i - 1, j)
+        i -= 1
+    }
+    out
+}
+
+/// Build the plan. Visits are deterministic for (seed, store, pages, start, window_secs).
+pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint.FingerprintStore,
+                  scope: traffickit.fingerprint.Scope, count: u64, start: i64, window_secs: u64,
+                  seed: u64, now: i64) -> traffickit.traffic.Plan {
+    let host = traffickit.crawl.host_of(target.clone())
+    let pages = clean_pages(pages_in, target.clone(), host.clone())
+    let empty: Vec<traffickit.traffic.Visit> = []
+    let pool = shuffled_pool(traffickit.fingerprint.filter(store, scope.clone()), seed)
+    if pool.is_empty() || pages.is_empty() || count == 0 {
+        return traffickit.traffic.Plan {
+            target: target.clone(), host: host, generated_at: now, start: start, window_secs: window_secs,
+            seed: seed, country: scope.country.clone(), browser: scope.browser.clone(), visits: empty,
+        }
+    }
+    let times = traffickit.pacing.schedule(count, start, window_secs, seed)
+    let visits: Vec<traffickit.traffic.Visit> = []
+    for i in 0..times.len() {
+        let fp = pool[i % pool.len()].clone()
+        let cycle_seed = seed + (i / pages.len()) * 7919
+        let ordered = traffickit.crawl.shuffle(pages.clone(), cycle_seed)
+        let page = ordered[i % ordered.len()].clone()
+        let uap = traffickit.profile.derive(fp.clone(), seed + i * 104729)
+        let query = traffickit.referrer.keyword(page.clone(), seed + i)
+        let referer = traffickit.referrer.search_url(fp.country.clone(), query.clone(), seed + i)
+        let landing = traffickit.referrer.organic_landing(page.clone(), seed + i)
+        let visitor_hex = traffickit.rng.hex(traffickit.rng.bytes(seed, "traffic.visitor", i))
+        let short_v = visitor_hex[0..12].clone()
+        let visitor = "v-${short_v}"
+        let dwell = traffickit.rng.range(seed + i, "traffic.dwell", 0, uap.dwell_min_ms, uap.dwell_max_ms)
+        let scroll = traffickit.rng.range(seed + i, "traffic.scroll", 0, uap.scroll_min_pct, uap.scroll_max_pct)
+        let pages_seen = traffickit.rng.range(seed + i, "traffic.pages", 0, uap.pages_min, uap.pages_max)
+        visits.push(traffickit.traffic.Visit {
+            n: i + 1,
+            at: times[i],
+            session: visitor.clone(),
+            visitor: visitor,
+            page: page,
+            landing: landing,
+            referer: referer,
+            query: query,
+            source: "google",
+            fingerprint_id: fp.id.clone(),
+            profile_id: uap.id.clone(),
+            browser: fp.browser.clone(),
+            os: fp.os.clone(),
+            device: fp.device.clone(),
+            country: fp.country.clone(),
+            user_agent: fp.user_agent.clone(),
+            tls_profile: fp.tls_profile.clone(),
+            ja3: fp.ja3.clone(),
+            ja4: fp.ja4.clone(),
+            viewport_w: uap.viewport_w,
+            viewport_h: uap.viewport_h,
+            screen_w: uap.screen_w,
+            screen_h: uap.screen_h,
+            touch_points: uap.touch_points,
+            canvas_noise: uap.canvas_noise,
+            dwell_min_ms: dwell,
+            dwell_max_ms: uap.dwell_max_ms,
+            scroll_pct: scroll,
+            pages_in_session: pages_seen,
+            bounce_pct: uap.bounce_pct,
+        })
+    }
+    traffickit.traffic.Plan {
+        target: target.clone(), host: host, generated_at: now, start: start, window_secs: window_secs,
+        seed: seed, country: scope.country.clone(), browser: scope.browser.clone(), visits: visits,
+    }
+}
+
+priv fn bump(mut rows: Vec<traffickit.fingerprint.CountRow>, key: str) {
+    for r in mut rows {
+        if r.name == key {
+            r.count += 1
+            return
+        }
+    }
+    rows.push(traffickit.fingerprint.CountRow { name: key.clone(), count: 1 })
+}
+
+/// Counts by country, browser and device, plus the time span and the closest gap.
+pub fn summarize(plan: traffickit.traffic.Plan) -> traffickit.traffic.Summary {
+    let countries: Vec<traffickit.fingerprint.CountRow> = []
+    let browsers: Vec<traffickit.fingerprint.CountRow> = []
+    let devices: Vec<traffickit.fingerprint.CountRow> = []
+    let sessions: Vec<str> = []
+    let fps: Vec<str> = []
+    let times: Vec<i64> = []
+    for v in plan.visits {
+        bump(mut countries, v.country.clone())
+        bump(mut browsers, v.browser.clone())
+        bump(mut devices, v.device.clone())
+        if !sessions.contains(v.session.clone()) { sessions.push(v.session.clone()) }
+        if !fps.contains(v.fingerprint_id.clone()) { fps.push(v.fingerprint_id.clone()) }
+        times.push(v.at)
+    }
+    let first = if times.is_empty() { 0 } else { times[0] }
+    let last = if times.is_empty() { 0 } else { times[times.len() - 1] }
+    traffickit.traffic.Summary {
+        target: plan.target.clone(),
+        host: plan.host.clone(),
+        visits: plan.visits.len(),
+        sessions: sessions.len(),
+        fingerprints: fps.len(),
+        first_at: first,
+        last_at: last,
+        hours: traffickit.pacing.hours_of(times.clone()),
+        min_gap_secs: traffickit.pacing.min_gap(times),
+        by_country: countries,
+        by_browser: browsers,
+        by_device: devices,
+    }
+}
+
+test "a plan visits every page, varies profiles and marks Google as the source" {
+    let store = traffickit.fingerprint.synth(4, 24, 1000)
+    let pages: Vec<str> = ["https://example.com/", "https://example.com/pricing", "https://example.com/about", "https://example.com/blog/post"]
+    let plan = traffickit.traffic.build_plan("https://example.com", pages.clone(), store.clone(),
+        traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 40, 1_800_000_000, 24 * 3600, 9, 1000)
+    assert plan.visits.len() == 40
+    assert plan.host == "example.com"
+    let seen_pages: Vec<str> = []
+    let seen_fps: Vec<str> = []
+    for v in plan.visits {
+        if !seen_pages.contains(v.page.clone()) { seen_pages.push(v.page.clone()) }
+        if !seen_fps.contains(v.fingerprint_id.clone()) { seen_fps.push(v.fingerprint_id.clone()) }
+        assert v.source == "google"
+        assert v.landing.contains("utm_source=google")
+        assert v.referer.contains("/search?q=")
+        assert v.at >= 1_800_000_000
+        assert v.dwell_min_ms >= v.dwell_max_ms - v.dwell_max_ms
+        assert v.scroll_pct > 0
+        assert v.user_agent.len() > 20
+    }
+    assert seen_pages.len() == 4
+    assert seen_fps.len() == 24
+    let sum = traffickit.traffic.summarize(plan.clone())
+    assert sum.visits == 40 && sum.sessions == 40 && sum.fingerprints == 24
+    assert sum.hours >= 23 && sum.hours <= 24
+    assert sum.min_gap_secs >= 1
+    let by_c: u64 = 0
+    for r in sum.by_country { by_c += r.count }
+    assert by_c == 40
+    let again = traffickit.traffic.build_plan("https://example.com", pages, store,
+        traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 40, 1_800_000_000, 24 * 3600, 9, 1000)
+    for i in 0..40 {
+        assert plan.visits[i].at == again.visits[i].at
+        assert plan.visits[i].page == again.visits[i].page
+        assert plan.visits[i].landing == again.visits[i].landing
+        assert plan.visits[i].profile_id == again.visits[i].profile_id
+    }
+}
+
+test "a country scope limits the plan to that country and a missing scope gives no visits" {
+    let store = traffickit.fingerprint.synth(4, 24, 1000)
+    let pages: Vec<str> = ["https://example.com/"]
+    let gb = traffickit.traffic.build_plan("https://example.com", pages.clone(), store.clone(),
+        traffickit.fingerprint.Scope { country: "GB", browser: "", device: "" }, 10, 1_800_000_000, 3600, 2, 1000)
+    assert gb.visits.len() == 10
+    for v in gb.visits {
+        assert v.country == "GB"
+        assert v.referer.starts_with("https://www.google.co.uk/")
+    }
+    let none = traffickit.traffic.build_plan("https://example.com", pages, store,
+        traffickit.fingerprint.Scope { country: "ZZ", browser: "", device: "" }, 10, 1_800_000_000, 3600, 2, 1000)
+    assert none.visits.len() == 0
+}

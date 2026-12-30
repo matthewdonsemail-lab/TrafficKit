@@ -1,0 +1,21 @@
+/// Search-query words and campaign markers for the Google referrer builder.
+namespace traffickit.referrer
+
+/// Query words used when a page path gives no useful words.
+pub fn keywords() -> Vec<str> {
+    let out: Vec<str> = []
+    let words = ["official site", "pricing", "reviews", "guide", "how it works", "features", "documentation", "contact", "about", "alternatives", "comparison", "getting started", "best tools", "case study", "integrations", "security", "support", "faq", "blog", "overview", "demo", "platform", "solutions", "resources"]
+    for w in words { out.push(w.clone()) }
+    out
+}
+
+/// Words added after the page words to make the query look like a real search.
+pub fn modifiers() -> Vec<str> {
+    let out: Vec<str> = []
+    let mods = ["guide", "review", "pricing", "2026", "overview", "details", "comparison", "how to use", "features", "official"]
+    for m in mods { out.push(m.clone()) }
+    out
+}
+
+/// The markers that show a landing came from Google organic search.
+pub const UTM: str = "utm_source=google&utm_medium=organic&utm_campaign=organic"

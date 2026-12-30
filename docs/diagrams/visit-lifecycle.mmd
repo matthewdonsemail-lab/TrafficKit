@@ -1,0 +1,20 @@
+sequenceDiagram
+  participant OP as Operator / agent
+  participant CLI as traffickit (Blood)
+  participant STORE as data/fingerprints.json
+  participant HTTP as Target site
+  OP->>CLI: traffickit plan https://site --sitemap sitemap.xml --count 60 --hours 24 --country GB
+  CLI->>STORE: load + filter fingerprints (country GB)
+  CLI->>CLI: pages = sitemap -> same-host URLs
+  CLI->>CLI: profile.derive(fp, seed) -> UAP variation
+  CLI->>CLI: referrer.keyword + search_url -> Google referer
+  CLI->>CLI: pacing.schedule -> 60 times across 24h (BLAKE3 jitter)
+  CLI->>OP: summary + Plan JSON (dry run)
+  OP->>CLI: traffickit crawl plan.json --live --limit 10
+  loop each visit
+    CLI->>STORE: fingerprint by id
+    CLI->>CLI: browser_headers -> Chrome/Safari/Firefox order + Sec-Fetch + Sec-CH-UA
+    CLI->>HTTP: GET landing with Referer = Google search URL
+    HTTP-->>CLI: status
+  end
+  CLI->>OP: sent N of M visits

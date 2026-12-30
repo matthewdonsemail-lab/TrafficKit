@@ -1,0 +1,9 @@
+/// Page discovery types for the crawler.
+namespace traffickit.crawl
+
+/// A page to visit in a plan.
+@derive(std.Json)
+pub struct Page {
+    pub url: str
+    pub path: str
+}

@@ -1,0 +1,11 @@
+target/
+*.exe
+*.pdb
+*.o
+*.obj
+*.lib
+*.dll
+node_modules/
+.env
+settings.json
+traffickit

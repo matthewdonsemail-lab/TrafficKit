@@ -1,0 +1,7 @@
+/// Pacing salts and limits.
+namespace traffickit.pacing
+
+/// BLAKE3 context for per-visit jitter, so pacing has its own crypto stream.
+pub const JITTER_SALT: str = "traffickit.pacing.v1"
+/// The least gap this scheduler keeps between two visits, in seconds.
+pub const MIN_GAP_SECS: u64 = 1

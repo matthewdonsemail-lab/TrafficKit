@@ -1,0 +1,122 @@
+/// Load, merge, filter and summarize the fingerprint store.
+namespace traffickit.fingerprint
+
+/// Read the store from a JSON file.
+pub fn load(path: str) -> FingerprintStore needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    std.json.decode<FingerprintStore>(text)?
+}
+
+/// Write the store as pretty-free JSON with a trailing newline.
+pub fn save(path: str, store: FingerprintStore) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("data")?
+    std.sys.write_text(path, "${std.json.encode(store)}\n")?
+}
+
+/// Fingerprints that match a scope. An empty field in the scope matches everything.
+pub fn filter(store: FingerprintStore, scope: Scope) -> Vec<Fingerprint> {
+    let out: Vec<Fingerprint> = []
+    for fp in store.fingerprints {
+        if !scope.country.is_empty() && fp.country != scope.country { continue }
+        if !scope.browser.is_empty() && fp.browser != scope.browser { continue }
+        if !scope.device.is_empty() && fp.device != scope.device { continue }
+        out.push(fp.clone())
+    }
+    out
+}
+
+priv fn value_of(fp: Fingerprint, field: str) -> str {
+    match field {
+        "browser" => fp.browser.clone()
+        "device" => fp.device.clone()
+        "os" => fp.os.clone()
+        "country" => fp.country.clone()
+        _ => fp.source.clone()
+    }
+}
+
+/// Count fingerprints by `field`: `country`, `browser`, `device` or `os`. Highest count first.
+pub fn count_by(store: FingerprintStore, field: str) -> Vec<CountRow> {
+    let rows: Vec<CountRow> = []
+    for fp in store.fingerprints {
+        let key = value_of(fp, field)
+        let found = false
+        for r in mut rows {
+            if r.name == key {
+                r.count += 1
+                found = true
+            }
+        }
+        if !found {
+            rows.push(CountRow { name: key, count: 1 })
+        }
+    }
+    rows.sort_by { a, b => b.count.cmp(a.count) }
+    rows
+}
+
+/// Combine two stores. Records with the same id are kept once; new ids are appended.
+pub fn merged(a: FingerprintStore, b: FingerprintStore) -> FingerprintStore {
+    let out: Vec<Fingerprint> = []
+    for fp in a.fingerprints { out.push(fp.clone()) }
+    for fp in b.fingerprints {
+        let known = false
+        for have in out {
+            if have.id == fp.id { known = true }
+        }
+        if !known { out.push(fp.clone()) }
+    }
+    let freshed = if b.refreshed_at > a.refreshed_at { b.refreshed_at } else { a.refreshed_at }
+    FingerprintStore {
+        store_version: traffickit.fingerprint.STORE_VERSION,
+        refreshed_at: freshed,
+        source: a.source.clone(),
+        fingerprints: out,
+    }
+}
+
+/// One fingerprint for a scope, chosen by seed. Deterministic.
+pub fn pick(store: FingerprintStore, scope: Scope, seed: u64) -> Option<Fingerprint> {
+    let pool = filter(store, scope)
+    if pool.is_empty() { return .None }
+    let i = traffickit.rng.index(seed, "fingerprint.pick", 0, pool.len())
+    .Some(pool[i].clone())
+}
+
+/// Find one record by id.
+pub fn by_id(store: FingerprintStore, id: str) -> Option<Fingerprint> {
+    for fp in store.fingerprints {
+        if fp.id == id { return .Some(fp.clone()) }
+    }
+    .None
+}
+
+test "filter and count_by scope fingerprints" {
+    let store = traffickit.fingerprint.synth(5, 16, 100)
+    let all = traffickit.fingerprint.filter(store.clone(), Scope { country: "", browser: "", device: "" })
+    assert all.len() == 16
+    let us = traffickit.fingerprint.filter(store.clone(), Scope { country: "US", browser: "", device: "" })
+    for fp in us { assert fp.country == "US" }
+    let mobiles = traffickit.fingerprint.filter(store.clone(), Scope { country: "", browser: "", device: "mobile" })
+    for fp in mobiles { assert fp.device == "mobile" }
+    let rows = traffickit.fingerprint.count_by(store.clone(), "country")
+    let total: u64 = 0
+    for r in rows { total += r.count }
+    assert total == 16
+    assert traffickit.fingerprint.by_id(store.clone(), "fp-5-0") is .Some(_)
+    assert traffickit.fingerprint.by_id(store.clone(), "nope") is .None
+    let first = traffickit.fingerprint.pick(store.clone(), Scope { country: "", browser: "", device: "" }, 9)
+    assert first is .Some(_)
+    let none = traffickit.fingerprint.pick(store, Scope { country: "ZZ", browser: "", device: "" }, 9)
+    assert none is .None
+}
+
+test "merged keeps one record per id" {
+    let a = traffickit.fingerprint.synth(1, 4, 10)
+    let b = traffickit.fingerprint.synth(2, 4, 20)
+    let both = traffickit.fingerprint.merged(a.clone(), b.clone())
+    assert both.fingerprints.len() == 8
+    assert both.refreshed_at == 20
+    let again = traffickit.fingerprint.merged(a, b)
+    assert again.fingerprints.len() == 8
+}

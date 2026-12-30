@@ -1,0 +1,9 @@
+/// Behaviour bounds and sources for the UAP builder.
+namespace traffickit.profile
+
+pub const SOURCE: str = "uap/derive"
+pub const DESKTOP_DWELL_MIN_MS: u64 = 7000
+pub const DESKTOP_DWELL_SPAN_MS: u64 = 31000
+pub const MOBILE_DWELL_MIN_MS: u64 = 3000
+pub const MOBILE_DWELL_SPAN_MS: u64 = 15000
+pub const SESSION_PAUSE_MS: u64 = 3000

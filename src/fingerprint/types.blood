@@ -1,0 +1,71 @@
+/// A fingerprint record is one browser identity: user agent, device, locale, country,
+/// TLS profile and HTTP/2 settings, sourced from curl_cffi targets and refreshed by the store job.
+namespace traffickit.fingerprint
+
+@derive(std.Json)
+pub struct Fingerprint {
+    pub id: str,
+    pub browser: str,
+    pub version: str,
+    pub engine: str,
+    /// `windows`, `macos`, `linux`, `ios` or `android`.
+    pub os: str,
+    /// `desktop`, `mobile` or `tablet`.
+    pub device: str,
+    /// ISO 3166-1 alpha-2 country code that scopes the fingerprint's locale and Google domain.
+    pub country: str,
+    pub locale: str,
+    pub accept_language: str,
+    pub timezone: str,
+    pub user_agent: str,
+    pub platform: str,
+    pub sec_ch_ua: str,
+    pub sec_ch_ua_mobile: str,
+    pub sec_ch_ua_platform: str,
+    pub viewport_w: u64,
+    pub viewport_h: u64,
+    /// curl_cffi target name, such as `chrome154`.
+    pub tls_profile: str,
+    pub ja3: str,
+    pub ja4: str,
+    pub h2_settings: Vec<u64>,
+    pub h2_window_update: u64,
+    /// Header names in the order the browser sends them.
+    pub header_order: Vec<str>,
+    pub source: str,
+    /// Unix seconds when this record was made or refreshed.
+    pub refreshed_at: i64,
+}
+
+@derive(std.Json)
+pub struct FingerprintStore {
+    pub store_version: u64 = 1,
+    pub refreshed_at: i64 = 0,
+    pub source: str = ""
+    pub fingerprints: Vec<Fingerprint> = []
+}
+
+/// Which fingerprints to use for a target.
+@derive(std.Json)
+pub struct Scope {
+    pub country: str = ""
+    pub browser: str = ""
+    pub device: str = ""
+}
+
+/// One named count, for country, browser or device summaries.
+@derive(std.Json)
+pub struct CountRow {
+    pub name: str
+    pub count: u64
+}
+
+/// A country's locale and Google search domain, for scoping fingerprints and referrers.
+@derive(std.Json)
+pub struct Country {
+    pub code: str
+    pub locale: str
+    pub accept_language: str
+    pub timezone: str
+    pub google: str
+}

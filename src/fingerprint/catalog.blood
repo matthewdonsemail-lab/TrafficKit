@@ -1,0 +1,166 @@
+/// The fingerprint templates and country table.
+///
+/// Templates mirror the curl_cffi browser targets vendored under `vendors/curl_cffi`
+/// (chrome154, chrome152_macos, chrome131_android, edge101, safari270, safari270_ios,
+/// firefox160). `synth` combines them with countries to make a fresh store.
+namespace traffickit.fingerprint
+
+priv fn list(vals: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in vals { out.push(v.clone()) }
+    out
+}
+
+/// Countries with their locale, Accept-Language, IANA time zone and Google search domain.
+pub fn countries() -> Vec<Country> {
+    let out: Vec<Country> = []
+    out.push(Country { code: "US", locale: "en-US", accept_language: "en-US,en;q=0.9", timezone: "America/New_York", google: "www.google.com" })
+    out.push(Country { code: "GB", locale: "en-GB", accept_language: "en-GB,en;q=0.9", timezone: "Europe/London", google: "www.google.co.uk" })
+    out.push(Country { code: "DE", locale: "de-DE", accept_language: "de-DE,de;q=0.9,en;q=0.8", timezone: "Europe/Berlin", google: "www.google.de" })
+    out.push(Country { code: "FR", locale: "fr-FR", accept_language: "fr-FR,fr;q=0.9,en;q=0.8", timezone: "Europe/Paris", google: "www.google.fr" })
+    out.push(Country { code: "CA", locale: "en-CA", accept_language: "en-CA,en;q=0.9,fr-CA;q=0.8", timezone: "America/Toronto", google: "www.google.ca" })
+    out.push(Country { code: "AU", locale: "en-AU", accept_language: "en-AU,en;q=0.9", timezone: "Australia/Sydney", google: "www.google.com.au" })
+    out.push(Country { code: "IN", locale: "en-IN", accept_language: "en-IN,en;q=0.9", timezone: "Asia/Kolkata", google: "www.google.co.in" })
+    out.push(Country { code: "JP", locale: "ja-JP", accept_language: "ja-JP,ja;q=0.9,en;q=0.8", timezone: "Asia/Tokyo", google: "www.google.co.jp" })
+    out.push(Country { code: "BR", locale: "pt-BR", accept_language: "pt-BR,pt;q=0.9,en;q=0.8", timezone: "America/Sao_Paulo", google: "www.google.com.br" })
+    out.push(Country { code: "NL", locale: "nl-NL", accept_language: "nl-NL,nl;q=0.9,en;q=0.8", timezone: "Europe/Amsterdam", google: "www.google.nl" })
+    out.push(Country { code: "ES", locale: "es-ES", accept_language: "es-ES,es;q=0.9,en;q=0.8", timezone: "Europe/Madrid", google: "www.google.es" })
+    out.push(Country { code: "IT", locale: "it-IT", accept_language: "it-IT,it;q=0.9,en;q=0.8", timezone: "Europe/Rome", google: "www.google.it" })
+    out.push(Country { code: "SE", locale: "sv-SE", accept_language: "sv-SE,sv;q=0.9,en;q=0.8", timezone: "Europe/Stockholm", google: "www.google.se" })
+    out.push(Country { code: "SG", locale: "en-SG", accept_language: "en-SG,en;q=0.9", timezone: "Asia/Singapore", google: "www.google.com.sg" })
+    out.push(Country { code: "ZA", locale: "en-ZA", accept_language: "en-ZA,en;q=0.9", timezone: "Africa/Johannesburg", google: "www.google.co.za" })
+    out.push(Country { code: "MX", locale: "es-MX", accept_language: "es-MX,es;q=0.9,en;q=0.8", timezone: "America/Mexico_City", google: "www.google.com.mx" })
+    out
+}
+
+priv fn chrome_order() -> Vec<str> {
+    list(["sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "upgrade-insecure-requests", "user-agent", "accept", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-user", "sec-fetch-dest", "referer", "accept-encoding", "accept-language", "priority"])
+}
+
+priv fn safari_order() -> Vec<str> {
+    list(["accept", "sec-fetch-site", "user-agent", "sec-fetch-dest", "accept-language", "sec-fetch-mode", "referer", "accept-encoding", "priority"])
+}
+
+priv fn firefox_order() -> Vec<str> {
+    list(["user-agent", "accept", "accept-language", "accept-encoding", "referer", "connection", "upgrade-insecure-requests", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "priority"])
+}
+
+priv fn base(id: str, browser: str, version: str, engine: str, os_name: str, device: str, ua: str,
+             platform: str, ch_ua: str, ch_mobile: str, ch_platform: str, vw: u64, vh: u64,
+             tls_name: str, order: Vec<str>) -> Fingerprint {
+    let t = traffickit.tls.spec(tls_name)
+    Fingerprint {
+        id: id.clone(), browser: browser.clone(), version: version.clone(), engine: engine.clone(),
+        os: os_name.clone(), device: device.clone(), country: "US", locale: "en-US",
+        accept_language: "en-US,en;q=0.9", timezone: "America/New_York",
+        user_agent: ua.clone(), platform: platform.clone(),
+        sec_ch_ua: ch_ua.clone(), sec_ch_ua_mobile: ch_mobile.clone(), sec_ch_ua_platform: ch_platform.clone(),
+        viewport_w: vw, viewport_h: vh, tls_profile: tls_name.clone(),
+        ja3: traffickit.tls.ja3(t.clone()), ja4: traffickit.tls.ja4(t.clone()),
+        h2_settings: t.h2_settings.clone(), h2_window_update: t.h2_window,
+        header_order: order.clone(), source: "seed/curl_cffi", refreshed_at: 0,
+    }
+}
+
+/// The base browser identities, taken from the curl_cffi targets.
+pub fn templates() -> Vec<Fingerprint> {
+    let out: Vec<Fingerprint> = []
+    out.push(base("tpl-chrome-win", "chrome", "154", "blink", "windows", "desktop",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36",
+        "Win32", "\"Chromium\";v=\"154\", \"Google Chrome\";v=\"154\", \"Not-A.Brand\";v=\"99\"", "?0", "\"Windows\"",
+        1536, 864, "chrome154", chrome_order()))
+    out.push(base("tpl-chrome-mac", "chrome", "152", "blink", "macos", "desktop",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+        "MacIntel", "\"Chromium\";v=\"152\", \"Google Chrome\";v=\"152\", \"Not-A.Brand\";v=\"99\"", "?0", "\"macOS\"",
+        1440, 900, "chrome152_macos", chrome_order()))
+    out.push(base("tpl-chrome-android", "chrome", "131", "blink", "android", "mobile",
+        "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        "Linux armv81", "\"Chromium\";v=\"131\", \"Google Chrome\";v=\"131\", \"Not-A.Brand\";v=\"99\"", "?1", "\"Android\"",
+        393, 851, "chrome131_android", chrome_order()))
+    out.push(base("tpl-edge-win", "edge", "101", "blink", "windows", "desktop",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/101.0.4951.67 Safari/537.36 Edg/101.0.1210.53",
+        "Win32", "\"Chromium\";v=\"101\", \"Microsoft Edge\";v=\"101\", \"Not=A?Brand\";v=\"99\"", "?0", "\"Windows\"",
+        1536, 864, "edge101", chrome_order()))
+    out.push(base("tpl-safari-mac", "safari", "270", "webkit", "macos", "desktop",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15",
+        "MacIntel", "", "", "",
+        1512, 945, "safari270", safari_order()))
+    out.push(base("tpl-safari-ios", "safari", "270", "webkit", "ios", "mobile",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1",
+        "iPhone", "", "", "",
+        393, 852, "safari270_ios", safari_order()))
+    out.push(base("tpl-firefox-win", "firefox", "160", "gecko", "windows", "desktop",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0",
+        "Win32", "", "", "",
+        1536, 864, "firefox160", firefox_order()))
+    out.push(base("tpl-firefox-linux", "firefox", "160", "gecko", "linux", "desktop",
+        "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0",
+        "Linux x86_64", "", "", "",
+        1920, 1080, "firefox160", firefox_order()))
+    out.push(base("tpl-firefox-mac", "firefox", "160", "gecko", "macos", "desktop",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:160.0) Gecko/20100101 Firefox/160.0",
+        "MacIntel", "", "", "",
+        1440, 900, "firefox160", firefox_order()))
+    out
+}
+
+/// Fill locale, time zone and country from the country table.
+priv fn localized(fp: Fingerprint, c: Country) -> Fingerprint {
+    Fingerprint {
+        id: fp.id.clone(), browser: fp.browser.clone(), version: fp.version.clone(), engine: fp.engine.clone(),
+        os: fp.os.clone(), device: fp.device.clone(), country: c.code.clone(), locale: c.locale.clone(),
+        accept_language: c.accept_language.clone(), timezone: c.timezone.clone(),
+        user_agent: fp.user_agent.clone(), platform: fp.platform.clone(), sec_ch_ua: fp.sec_ch_ua.clone(),
+        sec_ch_ua_mobile: fp.sec_ch_ua_mobile.clone(), sec_ch_ua_platform: fp.sec_ch_ua_platform.clone(),
+        viewport_w: fp.viewport_w, viewport_h: fp.viewport_h, tls_profile: fp.tls_profile.clone(),
+        ja3: fp.ja3.clone(), ja4: fp.ja4.clone(), h2_settings: fp.h2_settings.clone(),
+        h2_window_update: fp.h2_window_update, header_order: fp.header_order.clone(),
+        source: fp.source.clone(), refreshed_at: fp.refreshed_at,
+    }
+}
+
+/// Make a fresh store of `count` fingerprints: each template is paired with a country and a new id.
+/// The result depends only on `seed`, `count` and `now`, so the workflow can rebuild it.
+pub fn synth(seed: u64, count: u64, now: i64) -> FingerprintStore {
+    let tpls = templates()
+    let cs = countries()
+    let n = if count == 0 { traffickit.fingerprint.DEFAULT_COUNT } else { count }
+    let out: Vec<Fingerprint> = []
+    if tpls.is_empty() || cs.is_empty() {
+        return FingerprintStore { store_version: traffickit.fingerprint.STORE_VERSION, refreshed_at: now, source: traffickit.fingerprint.SOURCE_SYNTH, fingerprints: out }
+    }
+    for i in 0..n {
+        let b = tpls[(i + seed) % tpls.len()].clone()
+        let c = cs[(i * 7 + seed * 3) % cs.len()].clone()
+        let loc = localized(b, c)
+        out.push(Fingerprint {
+            id: "fp-${seed}-${i}", browser: loc.browser.clone(), version: loc.version.clone(),
+            engine: loc.engine.clone(), os: loc.os.clone(), device: loc.device.clone(),
+            country: loc.country.clone(), locale: loc.locale.clone(),
+            accept_language: loc.accept_language.clone(), timezone: loc.timezone.clone(),
+            user_agent: loc.user_agent.clone(), platform: loc.platform.clone(),
+            sec_ch_ua: loc.sec_ch_ua.clone(), sec_ch_ua_mobile: loc.sec_ch_ua_mobile.clone(),
+            sec_ch_ua_platform: loc.sec_ch_ua_platform.clone(), viewport_w: loc.viewport_w, viewport_h: loc.viewport_h,
+            tls_profile: loc.tls_profile.clone(), ja3: loc.ja3.clone(), ja4: loc.ja4.clone(),
+            h2_settings: loc.h2_settings.clone(), h2_window_update: loc.h2_window_update,
+            header_order: loc.header_order.clone(), source: traffickit.fingerprint.SOURCE_SYNTH, refreshed_at: now,
+        })
+    }
+    FingerprintStore { store_version: traffickit.fingerprint.STORE_VERSION, refreshed_at: now, source: traffickit.fingerprint.SOURCE_SYNTH, fingerprints: out }
+}
+
+test "synth produces the requested count across browsers and countries" {
+    let store = traffickit.fingerprint.synth(3, 24, 1000)
+    assert store.fingerprints.len() == 24
+    assert store.fingerprints[0].id == "fp-3-0"
+    assert store.refreshed_at == 1000
+    let by_country = traffickit.fingerprint.count_by(store.clone(), "country")
+    let total: u64 = 0
+    for r in by_country { total += r.count }
+    assert total == 24
+    let by_browser = traffickit.fingerprint.count_by(store.clone(), "browser")
+    assert by_browser.len() >= 4
+    let again = traffickit.fingerprint.synth(3, 24, 1000)
+    assert again.fingerprints[0].user_agent == store.fingerprints[0].user_agent
+    assert again.fingerprints[0].country == store.fingerprints[0].country
+}

@@ -1,0 +1,13 @@
+flowchart LR
+  S[cron */5 * * * * or workflow_dispatch] --> A[checkout]
+  A --> B[install Blood 0.0.26 via install.sh]
+  B --> C[blood build -o traffickit]
+  C --> D[traffickit fingerprints --synth --seed RUN --count 24]
+  D --> E{FINGERPRINT_SOURCE_URL set?}
+  E -->|yes| F[traffickit fingerprints --from URL = merge new ids]
+  E -->|no| G[keep synthesized store]
+  F --> H[git add data/fingerprints.json]
+  G --> H
+  H --> I{changed?}
+  I -->|yes| J[commit + push to main]
+  I -->|no| K[stop]

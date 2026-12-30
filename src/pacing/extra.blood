@@ -1,0 +1,11 @@
+/// Convert a number of hours into a pacing window in seconds.
+namespace traffickit.pacing
+
+pub fn hours_of_from_hours(hours: u64) -> u64 {
+    if hours == 0 { 1 * 3600 } else { hours * 3600 }
+}
+
+test "hours convert to seconds" {
+    assert traffickit.pacing.hours_of_from_hours(24) == 86400
+    assert traffickit.pacing.hours_of_from_hours(0) == 3600
+}

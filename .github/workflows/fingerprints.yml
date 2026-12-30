@@ -1,0 +1,69 @@
+# Refreshes the TrafficKit fingerprint store and commits it to main.
+#
+# GitHub Actions cannot run a schedule faster than every 5 minutes, and scheduled runs are
+# often delayed. If a faster upstream store is found later, set the repository variable
+# FINGERPRINT_SOURCE_URL to its FingerprintStore JSON URL; this workflow then merges it with
+# `traffickit fingerprints --from`.
+name: fingerprints
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "Seed for synthesis (default: run number)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fingerprints
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    env:
+      BLOOD_TOOLCHAIN_AUTO: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build traffickit (Blood only)
+        run: blood build -o traffickit
+
+      - name: Synthesize fresh fingerprints
+        env:
+          SEED_INPUT: ${{ inputs.seed }}
+        run: |
+          SEED="${SEED_INPUT:-${{ github.run_number }}}"
+          ./traffickit fingerprints --synth --seed "$SEED" --count 24
+
+      - name: Merge upstream store when configured
+        env:
+          SOURCE_URL: ${{ vars.FINGERPRINT_SOURCE_URL }}
+        run: |
+          if [ -n "$SOURCE_URL" ]; then
+            ./traffickit fingerprints --from "$SOURCE_URL"
+          else
+            echo "No FINGERPRINT_SOURCE_URL variable set; using the synthesized store only."
+          fi
+
+      - name: Commit the store
+        run: |
+          git config user.name "traffickit-bot"
+          git config user.email "traffickit-bot@users.noreply.github.com"
+          git add data/fingerprints.json
+          if git diff --cached --quiet; then
+            echo "No change to data/fingerprints.json"
+          else
+            git commit -m "chore(fingerprints): refresh store [skip ci]"
+            git push
+          fi
