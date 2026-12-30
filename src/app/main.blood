@@ -44,9 +44,13 @@ fn print_counts(title: str, rows: Vec<traffickit.fingerprint.CountRow>) needs { 
     say("${title}: ${std.text.join(parts, ", ")}")?
 }
 
-fn pages_from_file(path: str, url: str, as_html: bool) -> Vec<str> needs { std.sys.Fs }
-    fails { std.sys.IoError, std.Malformed } {
-    let text = read_text(path)?
+fn pages_from_file(path: str, url: str, as_html: bool) -> Vec<str> needs { std.sys.Fs, http.Client }
+    fails { std.sys.IoError, std.Malformed, http.ClientError } {
+    let text = if path.starts_with("http://") || path.starts_with("https://") {
+        fetch_text(path.clone())?
+    } else {
+        read_text(path)?
+    };
     if as_html || path.ends_with(".html") || path.ends_with(".htm") {
         if url.is_empty() { return [] }
         return traffickit.crawl.extract_links(text, url)
@@ -130,8 +134,8 @@ fn do_tls(profile_name: str, host: str) needs { std.sys.Stdio } fails { std.sys.
     say("H2 settings: ${std.text.join(parts, ", ")}, window ${s.h2_window}")?
 }
 
-fn do_pages(file: str, url: str, html: bool, as_json: bool) needs { std.sys.Fs, std.sys.Stdio }
-    fails { std.sys.IoError, std.Malformed } {
+fn do_pages(file: str, url: str, html: bool, as_json: bool) needs { std.sys.Fs, std.sys.Stdio, http.Client }
+    fails { std.sys.IoError, std.Malformed, http.ClientError } {
     let found = pages_from_file(file, url, html)?
     if as_json {
         say(std.json.encode(found))?
@@ -141,10 +145,10 @@ fn do_pages(file: str, url: str, html: bool, as_json: bool) needs { std.sys.Fs, 
     for p in found { say("  ${p}")? }
 }
 
-fn do_plan(target: str, pages_file: str, sitemap_file: str, count: u64, country: str, browser: str, device: str,
+fn do_plan(target: str, pages_file: str, sitemap_file: str, prefix: str, queries_file: str, count: u64, country: str, browser: str, device: str,
            hours: u64, start: i64, seed: u64, out: str, brief: bool)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, sql.Db }
-    fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, sql.Db, http.Client }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error, http.ClientError } {
     let now = seconds()
     let store = load_or_seed_store()?
     let mut_pages: Vec<str> = []
@@ -158,10 +162,72 @@ fn do_plan(target: str, pages_file: str, sitemap_file: str, count: u64, country:
         say("no pages given; use --pages FILE or --sitemap FILE")?
         return
     }
+    // Keep only page paths under the prefix, matching a whole first path segment.
+    let prefix_clean = if prefix.ends_with("/") && prefix.len() > 1 { prefix[0..prefix.len() - 1].clone() } else { prefix.clone() };
+    if !prefix_clean.is_empty() {
+        let kept: Vec<str> = []
+        for p in mut_pages {
+            let pp = traffickit.crawl.path_of(p.clone())
+            if pp == prefix_clean || pp.starts_with("${prefix_clean}/") || pp.starts_with("${prefix_clean}?") { kept.push(p.clone()) }
+        }
+        mut_pages = kept
+        say("kept ${mut_pages.len()} pages under ${prefix_clean}")?
+    }
+    if mut_pages.is_empty() {
+        say("no pages left after the prefix filter")?
+        return
+    }
+    // Read robots.txt for the target origin and drop disallowed pages.
+    let origin = traffickit.crawl.origin_of(target.clone())
+    let robots_url = "${origin}/robots.txt"
+    let robots_text = try { fetch_text(robots_url.clone())? } catch { _ => "" }
+    if !robots_text.is_empty() {
+        let allowed: Vec<str> = []
+        let blocked: Vec<str> = []
+        for p in mut_pages {
+            if traffickit.crawl.robots_allowed(robots_text.clone(), p.clone()) { allowed.push(p.clone()) } else { blocked.push(p.clone()) }
+        }
+        say("robots: ${allowed.len()} allowed, ${blocked.len()} disallowed")?
+        mut_pages = allowed
+    }
+    if mut_pages.is_empty() {
+        say("no pages left after robots.txt")?
+        return
+    }
+    // Owner query file wins; otherwise read page metadata for a search phrase from the page itself.
+    let queries: Vec<traffickit.crawl.PageQuery> = []
+    if !queries_file.is_empty() {
+        let qtext = read_text(queries_file.clone())?
+        for raw in qtext.lines() {
+            let line = raw.trim().clone()
+            if line.is_empty() || line.starts_with("#") { continue }
+            let tab = line.find_from("\t", 0) ?? std.u64.MAX
+            if tab == std.u64.MAX { continue }
+            let qurl = line[0..tab].trim().clone()
+            let qval = line[tab + 1..line.len()].trim().clone()
+            if qurl.starts_with("http") && !qval.is_empty() {
+                queries.push(traffickit.crawl.PageQuery { url: qurl, query: qval })
+            }
+        }
+        say("owner queries: ${queries.len()} pages")?
+    }
+    let mut_meta: u64 = 0
+    for p in mut_pages.clone() {
+        let owned = false
+        for q in queries.clone() { if q.url == p { owned = true } }
+        if owned { continue }
+        let html = try { fetch_text(p.clone())? } catch { _ => "" }
+        let q = traffickit.crawl.query_from_html(html, p.clone())
+        if !q.is_empty() {
+            queries.push(traffickit.crawl.PageQuery { url: p.clone(), query: q })
+            mut_meta += 1
+        }
+    }
+    say("page metadata queries: ${mut_meta}")?
     let start_at = if start > 0 { start } else { now - (now % 3600) }
     let window_secs = traffickit.pacing.hours_of_from_hours(hours)
     let scope = traffickit.fingerprint.Scope { country: country.clone(), browser: browser.clone(), device: device.clone() }
-    let plan = traffickit.traffic.build_plan(target.clone(), mut_pages, store, scope, count, start_at, window_secs, seed, now)
+    let plan = traffickit.traffic.build_plan(target.clone(), mut_pages, store, scope, count, start_at, window_secs, seed, now, queries)
     if plan.visits.is_empty() {
         say("no visits: the fingerprint scope (${country} ${browser} ${device}) matched nothing, or the page list is empty")?
         return
@@ -189,7 +255,7 @@ fn do_plan(target: str, pages_file: str, sitemap_file: str, count: u64, country:
 }
 
 fn do_crawl(plan_path: str, live: bool, limit: u64)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, sql.Db, http.Client }
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, sql.Db, http.Client, http.HostLookup }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error, http.ClientError } {
     let now = seconds()
     let plan = if plan_path == "latest" {
@@ -219,25 +285,36 @@ fn do_crawl(plan_path: str, live: bool, limit: u64)
         return
     }
     let mut_sent: u64 = 0
+    let stopped = false
     for i in 0..n {
+        if stopped { break }
         let v = plan.visits[i].clone()
         let fp = traffickit.fingerprint.by_id(store.clone(), v.fingerprint_id.clone()) ?? continue
         let uap = traffickit.profile.derive(fp.clone(), i)
-        // One cookie jar per visit/session, keyed from the plan seed and visit number.
-        let key_raw = traffickit.rng.bytes(plan.seed + v.n, "cookies", 0)
-        let key_bytes: [u8; 16] = [key_raw[0], key_raw[1], key_raw[2], key_raw[3], key_raw[4], key_raw[5], key_raw[6], key_raw[7], key_raw[8], key_raw[9], key_raw[10], key_raw[11], key_raw[12], key_raw[13], key_raw[14], key_raw[15]]
-        let jar: std.sync.Shared<std.sync.Mutex<http.CookieJar>> =
-            std.sync.Shared.new_mutex<http.CookieJar>(http.CookieJar.with_key(std.crypto.SipKey.from_bytes(key_bytes)))
-        defer std.sync.Shared.release_mutex<http.CookieJar>(move jar)
+        // One in-memory cookie header per visit/session. Cookies are never written to disk.
+        let cookie = "".clone()
         let headers = traffickit.http.browser_headers(fp.clone(), uap.clone(), plan.host.clone(), traffickit.crawl.path_of(v.landing.clone()), v.referer.clone())
-        let pairs: Vec<(str, str)> = []
-        for h in headers { pairs.push((h.name.clone(), h.value.clone())) }
-        let resp = provide { http.Client.Cookies(jar) } {
-            http.Client.get(v.landing.clone(), http.RequestOptions { headers: pairs })?
+        let resp = traffickit.http.h2_get(v.landing.clone(), plan.host.clone(), headers, cookie.clone())
+        let status = resp.status
+        for p in resp.set_cookies.clone() {
+            if cookie.is_empty() { cookie = p.clone() } else { cookie = "${cookie}; ${p}" }
         }
-        let status = resp.status.to_u64()
-        // Follow same-host links for the planned pages_in_session, using the same jar and identity.
-        let body_text = if v.pages_in_session > 1 && status >= 200 && status < 300 { resp.text()? } else { "" }
+        if status == 403 || status == 429 {
+            traffickit.store.mark_visit(plan.id.clone(), v.n, "blocked", status, "stopped on ${status}")?
+            stopped = true
+            say("  #${v.n} ${status} ${v.landing} (stopped: rate limit or block)")?
+            break
+        }
+        if status == 0 {
+            traffickit.store.mark_visit(plan.id.clone(), v.n, "error", 0, resp.error.clone())?
+            say("  #${v.n} transport error: ${resp.error}")?
+            continue
+        }
+        // Dwell time from the Myuri behaviour timeline (GET only: scroll and click are timing, not DOM).
+        if v.behaviour.dwell_ms > 0 { std.sys.Clock.sleep(std.time.nanos(v.behaviour.dwell_ms)) }
+        // Follow same-host links when the body is readable text, using the same cookie header and identity.
+        let body_ok = !resp.body.is_empty() && (resp.content_encoding.is_empty() || resp.content_encoding == "identity")
+        let body_text = if v.pages_in_session > 1 && status >= 200 && status < 300 && body_ok { resp.body.clone() } else { "" }
         let mut_pages: u64 = 1
         if !body_text.is_empty() {
             let candidates: Vec<str> = []
@@ -249,38 +326,44 @@ fn do_crawl(plan_path: str, live: bool, limit: u64)
             let ordered = traffickit.crawl.shuffle(candidates, plan.seed + v.n * 31)
             let want = v.pages_in_session - 1
             let limit_pages = if want < ordered.len() { want } else { ordered.len() }
-            let mut_prev = v.landing.clone()
+            let prev = v.landing.clone()
             for k in 0..limit_pages {
+                if stopped { break }
                 let next = ordered[k].clone()
-                let hs = traffickit.http.browser_headers_follow(fp.clone(), uap.clone(), plan.host.clone(), traffickit.crawl.path_of(next.clone()), mut_prev.clone())
-                let next_pairs: Vec<(str, str)> = []
-                for h in hs { next_pairs.push((h.name.clone(), h.value.clone())) }
-                let next_resp = provide { http.Client.Cookies(jar) } {
-                    http.Client.get(next.clone(), http.RequestOptions { headers: next_pairs })?
+                let hs = traffickit.http.browser_headers_follow(fp.clone(), uap.clone(), plan.host.clone(), traffickit.crawl.path_of(next.clone()), prev.clone())
+                let next_resp = traffickit.http.h2_get(next.clone(), plan.host.clone(), hs, cookie.clone())
+                for p in next_resp.set_cookies.clone() {
+                    if cookie.is_empty() { cookie = p.clone() } else { cookie = "${cookie}; ${p}" }
                 }
-                let _ = next_resp.status
+                if next_resp.status == 403 || next_resp.status == 429 {
+                    stopped = true
+                    say("  #${v.n} follow-up ${next_resp.status} ${next} (stopped: rate limit or block)")?
+                    break
+                }
                 mut_pages += 1
-                mut_prev = next
+                if v.behaviour.scroll_ms > 0 { std.sys.Clock.sleep(std.time.nanos(v.behaviour.scroll_ms)) }
             }
         }
-        let note = if mut_pages > 1 { "pages=${mut_pages}" } else { "" }
-        traffickit.store.mark_visit(plan.id.clone(), v.n, "ok", status, note)?
+        let note = "h2 tls13 dwell=${v.behaviour.dwell_ms}ms steps=${v.behaviour.steps.len()} pages=${mut_pages} cookies=${cookie.len() > 0}"
+        let state = if status >= 200 && status < 400 { "ok" } else { "http_error" }
+        traffickit.store.mark_visit(plan.id.clone(), v.n, state, status, note)?
         mut_sent += 1
-        if mut_pages > 1 { say("  #${v.n} ${status} ${v.landing} (+${mut_pages - 1} same-host pages)")? } else { say("  #${v.n} ${status} ${v.landing}")? }
+        if mut_pages > 1 { say("  #${v.n} ${status} h2 ${v.landing} (+${mut_pages - 1} same-host pages, dwell ${v.behaviour.dwell_ms}ms)")? } else { say("  #${v.n} ${status} h2 ${v.landing} (dwell ${v.behaviour.dwell_ms}ms)")? }
     }
-    traffickit.store.record_run("crawl.live", plan.seed, now, seconds(), "done", plan.id.clone())?
-    say("sent ${mut_sent} of ${total} visits; state saved in ${traffickit.store.DB_PATH}")?
+    let run_state = if stopped { "blocked" } else { "done" }
+    traffickit.store.record_run("crawl.live", plan.seed, now, seconds(), run_state, plan.id.clone())?
+    say("sent ${mut_sent} of ${total} visits over HTTP/2 + TLS 1.3; state saved in ${traffickit.store.DB_PATH}")?
 }
 
 fn run(cmd: Cmd)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, sql.Db, http.Client }
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, sql.Db, http.Client, http.HostLookup }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error, http.ClientError, std.sys.Nonzero } {
     match cmd {
         .Fingerprints { country, browser, device, json, synth, count, seed, from } => do_fingerprints(country, browser, device, json, synth, count, seed, from)?,
         .Profile { fingerprint_id, variant } => do_profile(fingerprint_id, variant)?,
         .Tls { profile_name, host } => do_tls(profile_name, host)?,
         .Pages { file, url, html, json } => do_pages(file, url, html, json)?,
-        .Plan { target, pages, sitemap, count, country, browser, device, hours, start, seed, out, brief } => do_plan(target, pages, sitemap, count, country, browser, device, hours, start, seed, out, brief)?,
+        .Plan { target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief } => do_plan(target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief)?,
         .Crawl { plan, live, limit } => do_crawl(plan, live, limit)?,
         .Version => say("${traffickit.APP_NAME} ${traffickit.APP_VERSION} (Blood 0.0.26)")?,
     }

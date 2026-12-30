@@ -34,9 +34,16 @@ priv fn shuffled_pool(pool: Vec<traffickit.fingerprint.Fingerprint>, seed: u64) 
 }
 
 /// Build the plan. Visits are deterministic for (seed, store, pages, start, window_secs).
+priv fn query_override(queries: Vec<traffickit.crawl.PageQuery>, page: str) -> Option<str> {
+    for q in queries {
+        if q.url == page && !q.query.is_empty() { return .Some(q.query.clone()) }
+    }
+    .None
+}
+
 pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint.FingerprintStore,
                   scope: traffickit.fingerprint.Scope, count: u64, start: i64, window_secs: u64,
-                  seed: u64, now: i64) -> traffickit.traffic.Plan {
+                  seed: u64, now: i64, queries: Vec<traffickit.crawl.PageQuery>) -> traffickit.traffic.Plan {
     let host = traffickit.crawl.host_of(target.clone())
     let pages = clean_pages(pages_in, target.clone(), host.clone())
     let empty: Vec<traffickit.traffic.Visit> = []
@@ -59,7 +66,10 @@ pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint
         let page = ordered[i % ordered.len()].clone()
         let uap = traffickit.profile.derive(fp.clone(), seed + i * 104729)
         profiles.push(uap.clone())
-        let query = traffickit.referrer.keyword(page.clone(), seed + i)
+        let query = match query_override(queries.clone(), page.clone()) {
+            .Some(q) => q,
+            .None => traffickit.referrer.keyword(page.clone(), seed + i),
+        }
         let referer = traffickit.referrer.search_url(fp.country.clone(), query.clone(), seed + i)
         let landing = traffickit.referrer.organic_landing(page.clone(), seed + i)
         let visitor_hex = traffickit.rng.hex(traffickit.rng.bytes(seed, "traffic.visitor", i))
@@ -157,7 +167,7 @@ test "a plan visits every page, varies profiles and marks Google as the source" 
     let store = traffickit.fingerprint.synth(4, 24, 1000)
     let pages: Vec<str> = ["https://example.com/", "https://example.com/pricing", "https://example.com/about", "https://example.com/blog/post"]
     let plan = traffickit.traffic.build_plan("https://example.com", pages.clone(), store.clone(),
-        traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 40, 1_800_000_000, 24 * 3600, 9, 1000)
+        traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 40, 1_800_000_000, 24 * 3600, 9, 1000, [])
     assert plan.visits.len() == 40
     assert plan.host == "example.com"
     let seen_pages: Vec<str> = []
@@ -183,7 +193,7 @@ test "a plan visits every page, varies profiles and marks Google as the source" 
     for r in sum.by_country { by_c += r.count }
     assert by_c == 40
     let again = traffickit.traffic.build_plan("https://example.com", pages, store,
-        traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 40, 1_800_000_000, 24 * 3600, 9, 1000)
+        traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 40, 1_800_000_000, 24 * 3600, 9, 1000, [])
     for i in 0..40 {
         assert plan.visits[i].at == again.visits[i].at
         assert plan.visits[i].page == again.visits[i].page
@@ -192,17 +202,32 @@ test "a plan visits every page, varies profiles and marks Google as the source" 
     }
 }
 
+test "owner page queries override generated queries" {
+    let store = traffickit.fingerprint.synth(4, 24, 1000)
+    let pages: Vec<str> = ["https://example.com/vi"]
+    let queries: Vec<traffickit.crawl.PageQuery> = [traffickit.crawl.PageQuery { url: "https://example.com/vi", query: "massage đà nẵng" }]
+    let vn = traffickit.traffic.build_plan("https://example.com", pages, store,
+        traffickit.fingerprint.Scope { country: "VN", browser: "", device: "" }, 6, 1_800_000_000, 3600, 2, 1000, queries)
+    assert vn.visits.len() == 6
+    for v in vn.visits {
+        assert v.country == "VN"
+        assert v.query == "massage đà nẵng"
+        assert v.referer.starts_with("https://www.google.com.vn/search?q=massage+")
+        assert v.referer.ends_with("&hl=vi")
+    }
+}
+
 test "a country scope limits the plan to that country and a missing scope gives no visits" {
     let store = traffickit.fingerprint.synth(4, 24, 1000)
     let pages: Vec<str> = ["https://example.com/"]
     let gb = traffickit.traffic.build_plan("https://example.com", pages.clone(), store.clone(),
-        traffickit.fingerprint.Scope { country: "GB", browser: "", device: "" }, 10, 1_800_000_000, 3600, 2, 1000)
+        traffickit.fingerprint.Scope { country: "GB", browser: "", device: "" }, 10, 1_800_000_000, 3600, 2, 1000, [])
     assert gb.visits.len() == 10
     for v in gb.visits {
         assert v.country == "GB"
         assert v.referer.starts_with("https://www.google.co.uk/")
     }
     let none = traffickit.traffic.build_plan("https://example.com", pages, store,
-        traffickit.fingerprint.Scope { country: "ZZ", browser: "", device: "" }, 10, 1_800_000_000, 3600, 2, 1000)
+        traffickit.fingerprint.Scope { country: "ZZ", browser: "", device: "" }, 10, 1_800_000_000, 3600, 2, 1000, [])
     assert none.visits.len() == 0
 }

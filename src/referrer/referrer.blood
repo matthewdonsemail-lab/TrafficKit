@@ -20,6 +20,7 @@ pub fn google_domain(country: str) -> str {
         "SG" => "www.google.com.sg"
         "ZA" => "www.google.co.za"
         "MX" => "www.google.com.mx"
+        "VN" => "www.google.com.vn"
         _ => "www.google.com"
     }
 }
@@ -97,7 +98,19 @@ pub fn search_url(country: str, query: str, seed: u64) -> str {
     let domain = google_domain(country)
     let enc = encode_query(query)
     let _ = seed
-    "https://${domain}/search?q=${enc}&sourceid=chrome&ie=UTF-8"
+    let hl = match country {
+        "VN" => "&hl=vi",
+        "DE" => "&hl=de",
+        "FR" => "&hl=fr",
+        "JP" => "&hl=ja",
+        "BR" => "&hl=pt-BR",
+        "ES" => "&hl=es",
+        "IT" => "&hl=it",
+        "NL" => "&hl=nl",
+        "SE" => "&hl=sv",
+        _ => "",
+    }
+    "https://${domain}/search?q=${enc}&sourceid=chrome&ie=UTF-8${hl}"
 }
 
 /// Google organic searches do not append `utm_*` tags to the clicked URL. The landing is the
@@ -117,6 +130,10 @@ test "queries are encoded like a browser form" {
     assert traffickit.referrer.encode_query("a&b") == "a%26b"
     assert traffickit.referrer.google_domain("GB") == "www.google.co.uk"
     assert traffickit.referrer.google_domain("ZZ") == "www.google.com"
+    assert traffickit.referrer.google_domain("VN") == "www.google.com.vn"
+    let vn = traffickit.referrer.search_url("VN", "massage đà nẵng", 1)
+    assert vn.starts_with("https://www.google.com.vn/search?q=massage+")
+    assert vn.ends_with("&hl=vi")
 }
 
 test "referrer and landing carry Google markers" {

@@ -30,6 +30,7 @@ pub fn countries() -> Vec<Country> {
     out.push(Country { code: "SG", locale: "en-SG", accept_language: "en-SG,en;q=0.9", timezone: "Asia/Singapore", google: "www.google.com.sg" })
     out.push(Country { code: "ZA", locale: "en-ZA", accept_language: "en-ZA,en;q=0.9", timezone: "Africa/Johannesburg", google: "www.google.co.za" })
     out.push(Country { code: "MX", locale: "es-MX", accept_language: "es-MX,es;q=0.9,en;q=0.8", timezone: "America/Mexico_City", google: "www.google.com.mx" })
+    out.push(Country { code: "VN", locale: "vi-VN", accept_language: "vi-VN,vi;q=0.9,en;q=0.8", timezone: "UTC", google: "www.google.com.vn" })
     out
 }
 

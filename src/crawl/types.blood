@@ -1,6 +1,13 @@
 /// Page discovery types for the crawler.
 namespace traffickit.crawl
 
+/// A search query owned by the site owner for one page URL.
+@derive(std.Json)
+pub struct PageQuery {
+    pub url: str
+    pub query: str
+}
+
 /// A page to visit in a plan.
 @derive(std.Json)
 pub struct Page {

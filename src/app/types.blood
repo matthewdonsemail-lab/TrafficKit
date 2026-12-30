@@ -35,7 +35,9 @@ pub enum Cmd {
     Plan {
         @cli.Command(positional: true) target: str,
         @cli.Command(default: "", help: "file of page URLs, one per line") pages: str,
-        @cli.Command(default: "", help: "sitemap.xml or saved HTML file to take pages from") sitemap: str,
+        @cli.Command(default: "", help: "sitemap.xml, URL or saved HTML file to take pages from") sitemap: str,
+        @cli.Command(default: "", help: "keep only page paths under this prefix, such as /vi") prefix: str,
+        @cli.Command(default: "", help: "owner query file: URL<TAB>query lines") queries: str,
         @cli.Command(default: "60", help: "number of visits") count: u64,
         @cli.Command(default: "", help: "ISO country code to scope fingerprints and referrers") country: str,
         @cli.Command(default: "", help: "browser to scope fingerprints") browser: str,

@@ -1,0 +1,118 @@
+/// Live HTTP/2 GET over Blood TLS 1.3. One connection, one GET, full certificate check.
+namespace traffickit.http
+
+/// One live response from a real HTTP/2 + TLS request.
+@derive(std.Json)
+pub struct LiveResponse {
+    pub status: u64,
+    pub http_version: str,
+    pub body_len: u64,
+    pub content_encoding: str,
+    pub body: str,
+    pub error: str,
+    pub set_cookies: Vec<str>,
+}
+
+priv fn status_digits(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { break }
+        n = n * 10 + (b - 48).to_u64()
+    }
+    n
+}
+
+priv fn live_error(what: str) -> LiveResponse {
+    LiveResponse { status: 0, http_version: "", body_len: 0, content_encoding: "", body: "", error: what.clone(), set_cookies: [] }
+}
+
+/// The `name=value` part of a Set-Cookie header value, or empty when malformed.
+pub fn cookie_pair(set_cookie: str) -> str {
+    let semi = set_cookie.find_from(";", 0) ?? std.u64.MAX
+    let cut = if semi == std.u64.MAX { set_cookie.len() } else { semi }
+    let pair = set_cookie[0..cut].trim().clone()
+    if pair.is_empty() || !pair.contains("=") { "" } else { pair }
+}
+
+/// Send one browser-shaped GET over HTTP/2 (ALPN h2) to `url` on `host`.
+/// `headers` are the browser header list; `cookie` is an optional Cookie request header.
+pub fn h2_get(url: str, host: str, headers: Vec<traffickit.http.Header>, cookie: str) -> LiveResponse
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { } {
+    let _ = host
+    let parsed = try { http.parse_url(url.clone())? } catch { _ => return live_error("bad url") }
+    let deadline = http.read_deadline(std.sys.Clock.now(), 20_000)
+    let roots = try { tls.TrustStore.system()? } catch { _ => return live_error("trust store") }
+    let sock = try {
+        http.H2Socket.connect(parsed.clone(), http.H2Policy { allow_http: true, allow_private_ips: false }, roots, http.H2Config { max_body: 4_194_304 }, deadline)?
+    } catch { _ => return live_error("connect") }
+    let msg = try { http.H2Message.request(http.Method.Get, parsed.clone())? } catch {
+        _ => { http.H2Socket.close(move sock); return live_error("request build") },
+    }
+    for h in headers {
+        let n = h.name.clone()
+        if n == "connection" || n == "keep-alive" || n == "proxy-connection" || n == "transfer-encoding" || n == "upgrade" || n == "host" {
+            continue
+        }
+        msg.headers.push(http.H2Field.new(std.bytes.of_str(n), std.bytes.of_str(h.value)))
+    }
+    if !cookie.is_empty() {
+        msg.headers.push(http.H2Field.new("cookie", std.bytes.of_str(cookie)))
+    }
+    let id = try { sock.request(move msg)? } catch {
+        _ => { http.H2Socket.close(move sock); return live_error("request send") },
+    }
+    let mut_status: u64 = 0
+    let mut_version: str = "h2".clone()
+    let mut_body: Vec<u8> = []
+    let mut_encoding: str = "".clone()
+    let mut_error: str = "".clone()
+    let mut_cookies: Vec<str> = []
+    for _ in 0..8 {
+        let ev = try { sock.next(deadline)? } catch { _ => { mut_error = "read".clone(); break } }
+        match ev {
+            .None => break,
+            .Some(.Message { stream, message: resp }) => {
+                if stream == id {
+                    for f in resp.headers.clone() {
+                        if f.named(":status") {
+                            mut_status = status_digits(std.text.from_utf8_lossy(f.value.view_of()))
+                        } else if f.named("content-encoding") {
+                            mut_encoding = std.text.from_utf8_lossy(f.value.view_of())
+                        } else if f.named("set-cookie") {
+                            let pair = cookie_pair(std.text.from_utf8_lossy(f.value.view_of()))
+                            if !pair.is_empty() { mut_cookies.push(pair) }
+                        }
+                    }
+                    if mut_status == 0 { mut_status = 200 }
+                    mut_body = resp.body.clone()
+                    break
+                }
+            },
+            .Some(.Reset { stream, code }) => {
+                if stream == id {
+                    let _ = code
+                    mut_error = "stream reset".clone()
+                    break
+                }
+            },
+            .Some(.GoAway { last, code }) => {
+                let _ = (last, code)
+                break
+            },
+            .Some(.Informational { .. }) => continue,
+        }
+    }
+    http.H2Socket.close(move sock)
+    let body_text = std.text.from_utf8_lossy(mut_body.view_of())
+    LiveResponse {
+        status: mut_status,
+        http_version: mut_version,
+        body_len: mut_body.len(),
+        content_encoding: mut_encoding,
+        body: body_text,
+        error: mut_error,
+        set_cookies: mut_cookies,
+    }
+}

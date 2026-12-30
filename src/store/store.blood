@@ -456,7 +456,7 @@ test "a plan saves and loads with visits, pages, referrers and profiles" {
         let store = traffickit.fingerprint.synth(4, 12, 1000)
         let pages: Vec<str> = ["https://example.com/", "https://example.com/pricing", "https://example.com/about"]
         let plan = traffickit.traffic.build_plan("https://example.com", pages, store,
-            traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 6, 1_800_000_000, 7200, 3, 1000)
+            traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 6, 1_800_000_000, 7200, 3, 1000, [])
         assert !plan.id.is_empty()
         assert plan.profiles.len() == 6
         traffickit.store.save_plan(plan.clone(), 1000)?

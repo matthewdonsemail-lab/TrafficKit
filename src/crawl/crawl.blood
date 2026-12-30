@@ -161,6 +161,227 @@ pub fn extract_links(html: str, base: str) -> Vec<str> {
     out
 }
 
+priv fn ascii_lower(s: str) -> str {
+    let parts: Vec<str> = []
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 { parts.push(std.text.from_scalar((b + 32).to_u32())) } else { parts.push(std.text.from_scalar(b.to_u32())) }
+    }
+    std.text.join(parts, "")
+}
+
+priv fn cut_at(s: str, needle: str, from: u64) -> u64 {
+    match find_opt(s, needle, from) {
+        .Some(i) => i,
+        .None => s.len(),
+    }
+}
+
+/// Path plus query of a URL with no query.
+pub fn clean_path(url: str) -> str {
+    let p = path_of(url)
+    p[0..cut_at(p.clone(), "?", 0)].clone()
+}
+
+/// True when a robots.txt rule pattern matches a path. Supports a `*` wildcard and `$` end.
+pub fn robots_match(pattern: str, path: str) -> bool {
+    if pattern.is_empty() { return false }
+    let star = pattern.find_from("*", 0) ?? std.u64.MAX
+    if star == std.u64.MAX {
+        if pattern.ends_with("$") {
+            let body = pattern[0..pattern.len() - 1].clone()
+            return path == body
+        }
+        return path.starts_with(pattern.clone())
+    }
+    let prefix = pattern[0..star].clone()
+    if !path.starts_with(prefix.clone()) { return false }
+    let rest_rule = pattern[star + 1..pattern.len()].clone()
+    if rest_rule.is_empty() { return true }
+    if rest_rule.ends_with("$") {
+        let suffix = rest_rule[0..rest_rule.len() - 1].clone()
+        return path.ends_with(suffix.clone()) && path.len() >= prefix.len() + suffix.len()
+    }
+    path[prefix.len()..path.len()].contains(rest_rule)
+}
+
+/// RFC 9309 style allow check: longest matching rule wins; Allow wins a tie.
+/// Only the `User-agent: *` groups apply to TrafficKit; named crawler groups are ignored.
+pub fn robots_allows(robots: str, path: str) -> bool {
+    let star_group = false
+    let saw_rule = false
+    let best_len: i64 = -1
+    let best_allow = false
+    for raw_line in robots.lines() {
+        let raw_trim = raw_line.trim().clone()
+        let line = raw_trim[0..cut_at(raw_trim.clone(), "#", 0)].trim().clone()
+        if line.is_empty() { continue }
+        let colon = match find_opt(line.clone(), ":", 0) {
+            .Some(i) => i,
+            .None => continue,
+        }
+        let key = ascii_lower(line[0..colon].trim().clone())
+        let value = line[colon + 1..line.len()].trim().clone()
+        if key == "user-agent" {
+            if saw_rule { star_group = false; saw_rule = false }
+            if value == "*" { star_group = true }
+            continue
+        }
+        if key != "allow" && key != "disallow" { continue }
+        if !star_group { continue }
+        saw_rule = true
+        if value.is_empty() { continue }
+        if !robots_match(value.clone(), path.clone()) { continue }
+        let len = value.len().to_i64()
+        let allow = key == "allow"
+        if len > best_len || (len == best_len && allow) {
+            best_len = len
+            best_allow = allow
+        }
+    }
+    if best_len < 0 { true } else { best_allow }
+}
+
+/// True when robots.txt allows a GET of this URL path.
+pub fn robots_allowed(robots: str, url: str) -> bool {
+    robots_allows(robots, clean_path(url))
+}
+
+/// Parse owner query lines in `URL<TAB>query` form; other lines are ignored.
+pub fn parse_query_lines(text: str) -> Vec<traffickit.crawl.PageQuery> {
+    let out: Vec<traffickit.crawl.PageQuery> = []
+    for raw in text.lines() {
+        let line = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let tab = match find_opt(line.clone(), "\t", 0) {
+            .Some(i) => i,
+            .None => continue,
+        }
+        let url = line[0..tab].trim().clone()
+        let query = line[tab + 1..line.len()].trim().clone()
+        if url.starts_with("http") && !query.is_empty() {
+            out.push(traffickit.crawl.PageQuery { url: url, query: query })
+        }
+    }
+    out
+}
+
+priv fn between_tags(html: str, open: str, close: str) -> str {
+    let open_at = match find_opt(html.clone(), open.clone(), 0) {
+        .Some(i) => i,
+        .None => return "",
+    }
+    let gt = cut_at(html.clone(), ">", open_at)
+    if gt >= html.len() { return "" }
+    let start = gt + 1
+    let end = cut_at(html, close, start)
+    if end <= start { "" } else { html[start..end].clone() }
+}
+
+priv fn attr_value(tag: str, name: str) -> str {
+    for quote in ["\"", "'"].to_vec() {
+        let pat = "${name}=${quote}"
+        match find_opt(tag.clone(), pat.clone(), 0) {
+            .Some(i) => {
+                let start = i + pat.len()
+                let end = cut_at(tag.clone(), quote.clone(), start)
+                if end > start { return tag[start..end].clone() }
+            }
+            .None => (),
+        }
+    }
+    ""
+}
+
+/// Content of the first `<meta>` whose name or property equals `key`.
+pub fn meta_content(html: str, key: str) -> str {
+    let pos = 0
+    while pos < html.len() {
+        let at = match find_opt(html.clone(), "<meta", pos) {
+            .Some(i) => i,
+            .None => break,
+        }
+        let end = cut_at(html.clone(), ">", at)
+        if end >= html.len() { break }
+        let tag = html[at..end].clone()
+        let dq = "\"${key}\""
+        let sq = "'${key}'"
+        if tag.contains(dq) || tag.contains(sq) {
+            let content = attr_value(tag, "content")
+            if !content.is_empty() { return content }
+        }
+        pos = end + 1
+    }
+    ""
+}
+
+/// Decode common HTML entities and strip tags; whitespace is collapsed to one space.
+pub fn clean_text(raw: str) -> str {
+    let parts: Vec<str> = []
+    let inside = false
+    let chunk: Vec<u8> = []
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == 60 { // '<'
+            if chunk.len() > 0 {
+                parts.push(std.text.from_utf8_lossy(chunk.clone()))
+                chunk.truncate_zeroize(0)
+            }
+            inside = true
+        } else if b == 62 { // '>'
+            inside = false
+        } else if !inside {
+            chunk.push(b)
+        }
+    }
+    if chunk.len() > 0 { parts.push(std.text.from_utf8_lossy(chunk)) }
+    let joined = std.text.join(parts, " ").replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")
+    let words: Vec<str> = []
+    for w in joined.split(" ") {
+        let t = w.trim().clone()
+        if !t.is_empty() { words.push(t) }
+    }
+    std.text.join(words, " ")
+}
+
+priv fn cap_query(s: str) -> str {
+    let max: u64 = 100
+    if s.len() <= max { return s.clone() }
+    let n = max
+    while n > 0 && (s.byte(n) & 0xc0) == 0x80 { n -= 1 }
+    s[0..n].trim().clone()
+}
+
+/// A search query from the page itself: h1, og:title, title or description, minus a brand tail.
+pub fn query_from_html(html: str, page: str) -> str {
+    let h1 = clean_text(between_tags(html.clone(), "<h1", "</h1>"))
+    let og = clean_text(meta_content(html.clone(), "og:title"))
+    let title = clean_text(between_tags(html.clone(), "<title", "</title>"))
+    let desc = clean_text(meta_content(html.clone(), "description"))
+    let chosen = if !h1.is_empty() { h1 } else if !og.is_empty() { og } else if !title.is_empty() { title } else { desc }
+    let cut = chosen.len()
+    for sep in [" — ", " – ", " | ", " - ", ". "].to_vec() {
+        match find_opt(chosen.clone(), sep.clone(), 0) {
+            .Some(i) => if i < cut { cut = i },
+            .None => (),
+        }
+    }
+    let picked = cap_query(chosen[0..cut].trim().clone())
+    if !picked.is_empty() { return picked }
+    // Fallback: words from the last path segment.
+    let path = clean_path(page)
+    let start: u64 = 0
+    let i = path.len()
+    while i > 0 {
+        let j = i - 1
+        if path.byte(j) == 47 { start = j + 1; break }
+        i = j
+    }
+    let seg = path[start..path.len()].clone()
+    let words = seg.replace("-", " ").replace("_", " ").trim().clone()
+    if words.is_empty() || words == "vi" { "" } else { cap_query(words) }
+}
+
 /// A copy of `items` in random order, deterministic for `seed` (Fisher-Yates).
 pub fn shuffle(items: Vec<str>, seed: u64) -> Vec<str> {
     let out: Vec<str> = []
@@ -197,6 +418,36 @@ test "sitemap and HTML link extraction keep same-host pages only" {
     assert links.len() == 2
     assert links[0] == "https://example.com/pricing"
     assert links[1] == "https://example.com/about"
+}
+
+test "robots rules use longest match with Allow winning ties" {
+    let robots = "User-agent: *\nDisallow: /admin\nDisallow: /api/\nAllow: /api/public\nDisallow: /*.pdf$\n"
+    assert !traffickit.crawl.robots_allows(robots.clone(), "/admin")
+    assert !traffickit.crawl.robots_allows(robots.clone(), "/admin/users")
+    assert !traffickit.crawl.robots_allows(robots.clone(), "/api/")
+    assert !traffickit.crawl.robots_allows(robots.clone(), "/api/private")
+    assert traffickit.crawl.robots_allows(robots.clone(), "/api/public/page")
+    assert traffickit.crawl.robots_allows(robots.clone(), "/vi")
+    assert traffickit.crawl.robots_allows(robots.clone(), "/vi/treatments")
+    assert !traffickit.crawl.robots_allows(robots.clone(), "/menu.pdf")
+    assert traffickit.crawl.robots_allows(robots.clone(), "/menu.pdf?x=1")
+    assert traffickit.crawl.robots_allowed(robots.clone(), "https://example.com/admin?x=1") == false
+    assert traffickit.crawl.robots_allowed("User-agent: other\nDisallow: /\n", "/vi") == true
+}
+
+test "page metadata becomes a Vietnamese search query" {
+    let html = "<html><head><title>Example Site — Massage | Spa</title><meta name=\"description\" content=\"Spa tại Đà Nẵng: massage đá nóng.\"><meta property=\"og:title\" content=\"OG title\"></head><body><h1 class=\"x\">Massage &amp; spa tại Đà Nẵng — Tận hưởng sự sang trọng</h1></body></html>"
+    let q = traffickit.crawl.query_from_html(html.clone(), "https://example.com/vi")
+    assert q == "Massage & spa tại Đà Nẵng"
+    let no_h1 = "<title>Only Title | Brand</title>"
+    assert traffickit.crawl.query_from_html(no_h1, "https://example.com/vi") == "Only Title"
+    let path_only = traffickit.crawl.query_from_html("", "https://example.com/vi/hot-stone-massage")
+    assert path_only == "hot stone massage"
+    let lines = "https://example.com/vi\tmassage da nang\n# note\nbad line\nhttps://example.com/vi/faq\t  câu hỏi thường gặp  "
+    let list = traffickit.crawl.parse_query_lines(lines)
+    assert list.len() == 2
+    assert list[0].query == "massage da nang"
+    assert list[1].query == "câu hỏi thường gặp"
 }
 
 test "shuffle is deterministic and keeps every item" {
