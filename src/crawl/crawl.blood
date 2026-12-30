@@ -260,7 +260,7 @@ pub fn parse_query_lines(text: str) -> Vec<traffickit.crawl.PageQuery> {
         let url = line[0..tab].trim().clone()
         let query = line[tab + 1..line.len()].trim().clone()
         if url.starts_with("http") && !query.is_empty() {
-            out.push(traffickit.crawl.PageQuery { url: url, query: query })
+            out.push(traffickit.crawl.PageQuery { url: url, query: query, source: "owner_file" })
         }
     }
     out

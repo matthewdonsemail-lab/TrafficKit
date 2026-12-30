@@ -34,9 +34,9 @@ priv fn shuffled_pool(pool: Vec<traffickit.fingerprint.Fingerprint>, seed: u64) 
 }
 
 /// Build the plan. Visits are deterministic for (seed, store, pages, start, window_secs).
-priv fn query_override(queries: Vec<traffickit.crawl.PageQuery>, page: str) -> Option<str> {
+priv fn query_override(queries: Vec<traffickit.crawl.PageQuery>, page: str) -> Option<traffickit.crawl.PageQuery> {
     for q in queries {
-        if q.url == page && !q.query.is_empty() { return .Some(q.query.clone()) }
+        if q.url == page && !q.query.is_empty() { return .Some(q.clone()) }
     }
     .None
 }
@@ -66,9 +66,14 @@ pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint
         let page = ordered[i % ordered.len()].clone()
         let uap = traffickit.profile.derive(fp.clone(), seed + i * 104729)
         profiles.push(uap.clone())
-        let query = match query_override(queries.clone(), page.clone()) {
-            .Some(q) => q,
+        let chosen = query_override(queries.clone(), page.clone())
+        let query = match chosen.clone() {
+            .Some(q) => q.query.clone(),
             .None => traffickit.referrer.keyword(page.clone(), seed + i),
+        }
+        let query_source = match chosen {
+            .Some(q) => if q.source.is_empty() { "owner_file".clone() } else { q.source.clone() },
+            .None => "path".clone(),
         }
         let referer = traffickit.referrer.search_url(fp.country.clone(), query.clone(), seed + i)
         let landing = traffickit.referrer.organic_landing(page.clone(), seed + i)
@@ -88,6 +93,7 @@ pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint
             landing: landing,
             referer: referer,
             query: query,
+            query_source: query_source,
             source: "google",
             fingerprint_id: fp.id.clone(),
             profile_id: uap.id.clone(),
@@ -205,7 +211,7 @@ test "a plan visits every page, varies profiles and marks Google as the source" 
 test "owner page queries override generated queries" {
     let store = traffickit.fingerprint.synth(4, 24, 1000)
     let pages: Vec<str> = ["https://example.com/vi"]
-    let queries: Vec<traffickit.crawl.PageQuery> = [traffickit.crawl.PageQuery { url: "https://example.com/vi", query: "massage đà nẵng" }]
+    let queries: Vec<traffickit.crawl.PageQuery> = [traffickit.crawl.PageQuery { url: "https://example.com/vi", query: "massage đà nẵng", source: "owner_file" }]
     let vn = traffickit.traffic.build_plan("https://example.com", pages, store,
         traffickit.fingerprint.Scope { country: "VN", browser: "", device: "" }, 6, 1_800_000_000, 3600, 2, 1000, queries)
     assert vn.visits.len() == 6

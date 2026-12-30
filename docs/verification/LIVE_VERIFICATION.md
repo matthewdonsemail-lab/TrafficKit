@@ -34,10 +34,37 @@ sent 10 of 10 visits over HTTP/2 + TLS 1.3; state saved in data/traffickit.db
 
 Stored visit state: `ok`, status `200`, note `h2 tls13 dwell=...ms steps=... pages=1 cookies=...`.
 
-## Not yet live-verified
+## Second live run - plan `plan-example-2` (2 visits)
 
-- The profile ClientHello (`src/tls/tls.blood`) is still a model, not the handshake on the wire; the live path uses Blood `pkg/tls`'s own ClientHello and ALPN `h2`.
-- The HPACK policy encoder (`src/h2/hpack.blood`) is not on the wire; Blood's HTTP/2 client encodes headers itself.
-- Same-host link following after compressed responses is skipped because no body decompressor is wired into the live path.
-- No proxy tunnel, exit-IP geo check, persistent session tables or 403/429 backoff beyond stop-on-block.
-- Blood open issue #12822 asks for a public HTTP/2 client constructor over an established stream/poller and forward-proxy APIs; issue #495 asks for HTTP/SOCKS5 proxy support. Both are open, so a custom CONNECT tunnel needs vendored Blood TLS/HTTP2 client code or upstream API support.
+```
+page metadata queries: 10
+plan ... seed 42
+#1 firefox/windows/desktop/VN -> https://example.com/vi/brand-kit
+   query source: metadata
+#2 safari/ios/mobile/VN -> https://example.com/vi/treatments/herbal-compress-massage
+   query source: metadata
+exit geo: 0.0.0.0 VN UTC
+#1 200 h2 https://example.com/vi/brand-kit (+4 same-host pages, dwell 21401ms)
+#2 200 h2 https://example.com/vi/treatments/herbal-compress-massage (+3 same-host pages, dwell 6304ms)
+sent 2 of 2 visits over HTTP/2 + TLS 1.3; state saved in data/traffickit.db
+```
+
+This run also verified persistent `sessions`/`cookies`/`session_events`, transport fields
+(`http_version`, `transport`, `ip_geo`), query source storage, body decoding (`gzip`/`br`/
+`zstd`) with same-host link following, and the exit geo check.
+
+## Not yet live-verified or blocked
+
+- The profile ClientHello (`src/tls/tls.blood`) is still a model, not the handshake on the
+  wire; the live path uses Blood `pkg/tls`'s own ClientHello and ALPN `h2`. Blood `pkg/tls`
+  keeps `client_hello`/`HelloPlan` private and exposes no custom cipher/extension config.
+- The HPACK policy encoder (`src/h2/hpack.blood`) is not on the wire; Blood's HTTP/2 client
+  encodes headers itself.
+- No CONNECT/sticky proxy. `http.H2Socket.connect` dials its own socket and cannot accept an
+  established stream. Blood open issues #12822 (forward-proxy and stream/poller APIs) and
+  #495 (HTTP/SOCKS5 proxy support) block this on public APIs.
+- `Retry-After` parsing, per-IP rate budget, `plans.robots_rules` storage and follow-up
+  robots filtering in `do_crawl` are still open.
+- Deflate body decoding is not wired; Myuri timeline is timing only (GET-only, no DOM/JS).
+- Blood issue #10767 (move `TrustStore.system()` to `tls.io`) is open; trust roots work here
+  through `http.Client.Host` / `std.sys.TlsRoots`.

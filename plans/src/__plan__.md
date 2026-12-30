@@ -5,3 +5,6 @@
 ## Modules
 
 - [h2](h2/__plan__.md): HTTP/2 frames and the policy-aware HPACK encoder.
+- [http](http/__plan__.md): live HTTP/2 GET, body decoding and exit geo lookup.
+- [crawl](crawl/__plan__.md): sitemap/prefix/robots filtering and page-metadata queries.
+- [store](store/__plan__.md): SQLite plans, sessions, cookies, events and transport fields.

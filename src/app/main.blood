@@ -206,7 +206,7 @@ fn do_plan(target: str, pages_file: str, sitemap_file: str, prefix: str, queries
             let qurl = line[0..tab].trim().clone()
             let qval = line[tab + 1..line.len()].trim().clone()
             if qurl.starts_with("http") && !qval.is_empty() {
-                queries.push(traffickit.crawl.PageQuery { url: qurl, query: qval })
+                queries.push(traffickit.crawl.PageQuery { url: qurl, query: qval, source: "owner_file" })
             }
         }
         say("owner queries: ${queries.len()} pages")?
@@ -219,7 +219,7 @@ fn do_plan(target: str, pages_file: str, sitemap_file: str, prefix: str, queries
         let html = try { fetch_text(p.clone())? } catch { _ => "" }
         let q = traffickit.crawl.query_from_html(html, p.clone())
         if !q.is_empty() {
-            queries.push(traffickit.crawl.PageQuery { url: p.clone(), query: q })
+            queries.push(traffickit.crawl.PageQuery { url: p.clone(), query: q, source: "metadata" })
             mut_meta += 1
         }
     }
@@ -250,6 +250,7 @@ fn do_plan(target: str, pages_file: str, sitemap_file: str, prefix: str, queries
             let v = plan.visits[i].clone()
             say("  #${v.n} at ${v.at} ${v.browser}/${v.os}/${v.device}/${v.country} -> ${v.landing}")?
             say("      referer: ${v.referer}")?
+            say("      query source: ${v.query_source}")?
         }
     }
 }
@@ -284,6 +285,18 @@ fn do_crawl(plan_path: str, live: bool, limit: u64)
         traffickit.store.record_run("crawl.dry", plan.seed, now, seconds(), "done", plan.id.clone())?
         return
     }
+    // Exit geo check before a country-scoped live run starts.
+    let ip_geo = "".clone()
+    if !plan.country.is_empty() {
+        let gi = traffickit.http.geo_lookup()
+        ip_geo = "${gi.ip} ${gi.country} ${gi.timezone}".clone()
+        say("exit geo: ${ip_geo}")?
+        if gi.country != plan.country {
+            traffickit.store.record_run("crawl.geo_reject", plan.seed, now, seconds(), "blocked", plan.id.clone())?
+            say("geo mismatch: plan needs ${plan.country}, exit is ${gi.country}; no target request sent")?
+            return
+        }
+    }
     let mut_sent: u64 = 0
     let stopped = false
     for i in 0..n {
@@ -291,29 +304,43 @@ fn do_crawl(plan_path: str, live: bool, limit: u64)
         let v = plan.visits[i].clone()
         let fp = traffickit.fingerprint.by_id(store.clone(), v.fingerprint_id.clone()) ?? continue
         let uap = traffickit.profile.derive(fp.clone(), i)
-        // One in-memory cookie header per visit/session. Cookies are never written to disk.
-        let cookie = "".clone()
+        // Persistent session row and saved cookies: scoped to session id and target host only.
+        traffickit.store.ensure_session(plan.id.clone(), v.session.clone(), v.visitor.clone(), v.fingerprint_id.clone(), v.profile_id.clone(), v.country.clone(), fp.timezone.clone(), now)?
+        let cookie = traffickit.store.session_cookies(v.session.clone(), plan.host.clone())?
+        traffickit.store.record_event(v.session.clone(), now, v.landing.clone(), "page", "", "start")?
         let headers = traffickit.http.browser_headers(fp.clone(), uap.clone(), plan.host.clone(), traffickit.crawl.path_of(v.landing.clone()), v.referer.clone())
         let resp = traffickit.http.h2_get(v.landing.clone(), plan.host.clone(), headers, cookie.clone())
         let status = resp.status
         for p in resp.set_cookies.clone() {
-            if cookie.is_empty() { cookie = p.clone() } else { cookie = "${cookie}; ${p}" }
+            let eq = p.find_from("=", 0) ?? std.u64.MAX
+            if eq != std.u64.MAX && eq > 0 {
+                let cname = p[0..eq].trim().clone()
+                let cvalue = p[eq + 1..p.len()].trim().clone()
+                traffickit.store.save_cookie(v.session.clone(), plan.host.clone(), cname, cvalue, now)?
+            }
         }
+        let cookie = traffickit.store.session_cookies(v.session.clone(), plan.host.clone())?
         if status == 403 || status == 429 {
-            traffickit.store.mark_visit(plan.id.clone(), v.n, "blocked", status, "stopped on ${status}")?
+            let sstate = if status == 429 { "rate_limited" } else { "blocked" }
+            traffickit.store.set_session_state(v.session.clone(), sstate.clone(), now + 3600, "stopped on ${status}")?
+            traffickit.store.record_event(v.session.clone(), now, v.landing.clone(), sstate.clone(), "${status}", "stop")?
+            traffickit.store.mark_visit(plan.id.clone(), v.n, "blocked", status, "stopped on ${status}", "h2", "tcp", "", ip_geo.clone())?
             stopped = true
             say("  #${v.n} ${status} ${v.landing} (stopped: rate limit or block)")?
             break
         }
         if status == 0 {
-            traffickit.store.mark_visit(plan.id.clone(), v.n, "error", 0, resp.error.clone())?
+            traffickit.store.mark_visit(plan.id.clone(), v.n, "error", 0, resp.error.clone(), "", "tcp", "", ip_geo.clone())?
             say("  #${v.n} transport error: ${resp.error}")?
             continue
         }
         // Dwell time from the Myuri behaviour timeline (GET only: scroll and click are timing, not DOM).
-        if v.behaviour.dwell_ms > 0 { std.sys.Clock.sleep(std.time.nanos(v.behaviour.dwell_ms)) }
-        // Follow same-host links when the body is readable text, using the same cookie header and identity.
-        let body_ok = !resp.body.is_empty() && (resp.content_encoding.is_empty() || resp.content_encoding == "identity")
+        if v.behaviour.dwell_ms > 0 {
+            std.sys.Clock.sleep(std.time.nanos(v.behaviour.dwell_ms))
+            traffickit.store.record_event(v.session.clone(), now, v.landing.clone(), "dwell", "${v.behaviour.dwell_ms}", "")?
+        }
+        // Follow same-host links when the body is readable text (decoded when needed), using the same session cookies.
+        let body_ok = !resp.body.is_empty() && (resp.decoded || resp.content_encoding.is_empty() || resp.content_encoding == "identity")
         let body_text = if v.pages_in_session > 1 && status >= 200 && status < 300 && body_ok { resp.body.clone() } else { "" }
         let mut_pages: u64 = 1
         if !body_text.is_empty() {
@@ -333,20 +360,32 @@ fn do_crawl(plan_path: str, live: bool, limit: u64)
                 let hs = traffickit.http.browser_headers_follow(fp.clone(), uap.clone(), plan.host.clone(), traffickit.crawl.path_of(next.clone()), prev.clone())
                 let next_resp = traffickit.http.h2_get(next.clone(), plan.host.clone(), hs, cookie.clone())
                 for p in next_resp.set_cookies.clone() {
-                    if cookie.is_empty() { cookie = p.clone() } else { cookie = "${cookie}; ${p}" }
+                    let eq = p.find_from("=", 0) ?? std.u64.MAX
+                    if eq != std.u64.MAX && eq > 0 {
+                        let cname = p[0..eq].trim().clone()
+                        let cvalue = p[eq + 1..p.len()].trim().clone()
+                        traffickit.store.save_cookie(v.session.clone(), plan.host.clone(), cname, cvalue, now)?
+                    }
                 }
                 if next_resp.status == 403 || next_resp.status == 429 {
+                    let sstate = if next_resp.status == 429 { "rate_limited" } else { "blocked" }
+                    traffickit.store.set_session_state(v.session.clone(), sstate.clone(), now + 3600, "follow-up ${next_resp.status}")?
+                    traffickit.store.record_event(v.session.clone(), now, next.clone(), sstate.clone(), "${next_resp.status}", "follow-up stop")?
                     stopped = true
                     say("  #${v.n} follow-up ${next_resp.status} ${next} (stopped: rate limit or block)")?
                     break
                 }
+                traffickit.store.record_event(v.session.clone(), now, next.clone(), "page", "${next_resp.status}", "follow-up")?
                 mut_pages += 1
-                if v.behaviour.scroll_ms > 0 { std.sys.Clock.sleep(std.time.nanos(v.behaviour.scroll_ms)) }
+                if v.behaviour.scroll_ms > 0 {
+                    std.sys.Clock.sleep(std.time.nanos(v.behaviour.scroll_ms))
+                    traffickit.store.record_event(v.session.clone(), now, next.clone(), "scroll", "${v.behaviour.scroll_ms}", "")?
+                }
             }
         }
         let note = "h2 tls13 dwell=${v.behaviour.dwell_ms}ms steps=${v.behaviour.steps.len()} pages=${mut_pages} cookies=${cookie.len() > 0}"
         let state = if status >= 200 && status < 400 { "ok" } else { "http_error" }
-        traffickit.store.mark_visit(plan.id.clone(), v.n, state, status, note)?
+        traffickit.store.mark_visit(plan.id.clone(), v.n, state, status, note, "h2", "tcp", "", ip_geo.clone())?
         mut_sent += 1
         if mut_pages > 1 { say("  #${v.n} ${status} h2 ${v.landing} (+${mut_pages - 1} same-host pages, dwell ${v.behaviour.dwell_ms}ms)")? } else { say("  #${v.n} ${status} h2 ${v.landing} (dwell ${v.behaviour.dwell_ms}ms)")? }
     }

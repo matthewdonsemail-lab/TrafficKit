@@ -12,9 +12,9 @@ version: 1
 enums:
   fingerprint_state: [fresh, stale, retired]
   plan_state: [planned, running, done, stopped]
-  visit_state: [planned, sent, ok, failed, skipped]
+  visit_state: [planned, sent, ok, failed, skipped, blocked, http_error, error]
   visit_source: [google, direct]
-  run_state: [queued, running, done, failed]
+  run_state: [queued, running, done, failed, blocked]
 
 tables:
   fingerprints:
@@ -99,6 +99,7 @@ tables:
       query: {type: text}
       referer: {type: text}
       landing: {type: text}
+      query_source: {type: text, default: "''"}
 
   visits:
     columns:
@@ -112,6 +113,7 @@ tables:
       landing: {type: text}
       referer: {type: text}
       query: {type: text}
+      query_source: {type: text, default: "''"}
       source: {type: text, enum: visit_source, default: google}
       fingerprint_id: {type: text, ref: fingerprints.id}
       profile_id: {type: text, ref: profiles.id}
@@ -140,6 +142,56 @@ tables:
       bounce_pct: {type: integer}
       # JSON timeline from ported Myuri models: cursor, scroll, click, dwell.
       behaviour: {type: text, default: "'{}'"}
+      http_version: {type: text, default: "''"}
+      transport: {type: text, default: "''"}
+      proxy_label: {type: text, default: "''"}
+      ip_geo: {type: text, default: "''"}
+
+  sessions:
+    columns:
+      id: {type: text, pk: true}
+      plan_id: {type: text, ref: plans.id}
+      visitor: {type: text}
+      fingerprint_id: {type: text, ref: fingerprints.id}
+      profile_id: {type: text, ref: profiles.id}
+      proxy_id: {type: text, default: "''"}
+      exit_ip: {type: text, default: "''"}
+      country: {type: text, default: "''"}
+      timezone: {type: text, default: "''"}
+      state: {type: text, default: active}
+      blocked_until: {type: integer, default: "0"}
+      note: {type: text, default: "''"}
+      created_at: {type: integer}
+      last_at: {type: integer}
+
+  cookies:
+    columns:
+      session_id: {type: text, ref: sessions.id}
+      host: {type: text}
+      name: {type: text}
+      value: {type: text}
+      updated_at: {type: integer}
+
+  session_events:
+    columns:
+      id: {type: integer, pk: true, autoincrement: true}
+      session_id: {type: text, ref: sessions.id}
+      at: {type: integer}
+      url: {type: text}
+      kind: {type: text}
+      value: {type: text, default: "''"}
+      note: {type: text, default: "''"}
+
+  proxies:
+    columns:
+      id: {type: text, pk: true}
+      label: {type: text}
+      url_ref: {type: text}
+      country: {type: text, default: "''"}
+      sticky_key: {type: text, default: "''"}
+      state: {type: text, default: active}
+      last_used_at: {type: integer, default: "0"}
+      blocked_until: {type: integer, default: "0"}
 
   runs:
     columns:
@@ -183,7 +235,7 @@ mcp:
       command: "traffickit pages {file} --url {url}"
     trafficPlan:
       required: [target, sitemap]
-      props: {target: string, sitemap: string, pages: string, count: integer, country: string, browser: string, device: string, hours: integer, start: integer, seed: integer, out: string, brief: boolean}
+      props: {target: string, sitemap: string, pages: string, prefix: string, queries: string, count: integer, country: string, browser: string, device: string, hours: integer, start: integer, seed: integer, out: string, brief: boolean}
       command: "traffickit plan {target} --sitemap {sitemap} --count {count} --country {country} --hours {hours} --seed {seed} --out {out}"
     trafficCrawl:
       required: [plan]

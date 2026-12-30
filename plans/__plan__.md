@@ -5,9 +5,11 @@ What the modelled rules must hold. The research counterpart is
 
 ## Modules
 
-- [src](src/__plan__.md): Blood source modules; currently the HPACK `:path` encoding rule.
+- [src](src/__plan__.md): Blood source modules: HPACK `:path` encoding, live HTTP/2 GET,
+  crawl/robots/query planning, and session/cookie storage.
 
 ## Shared references
 
 - [System overview](../docs/overview/SYSTEM_OVERVIEW.md)
+- [Completion spec](../docs/overview/COMPLETION_SPEC.md)
 - [Scraping Enthusiasts best practices](../docs/research/BEST_PRACTICES.md)

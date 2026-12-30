@@ -15,6 +15,8 @@ pub struct Visit {
     /// Referer header value: a Google search URL for the visitor's country.
     pub referer: str,
     pub query: str,
+    /// Where the search query came from (owner file, page metadata, or path fallback).
+    pub query_source: str = "path",
     /// The traffic source this visit is marked with.
     pub source: str,
     pub fingerprint_id: str,

@@ -5,7 +5,9 @@ namespace traffickit.crawl
 @derive(std.Json)
 pub struct PageQuery {
     pub url: str
-    pub query: str
+    pub query: str,
+    /// Where the query came from: `owner_file`, `h1`/`title`/`description`, or `path`.
+    pub source: str = "owner_file",
 }
 
 /// A page to visit in a plan.

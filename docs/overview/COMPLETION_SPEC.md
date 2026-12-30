@@ -1,8 +1,46 @@
 # TrafficKit completion spec: issues #1-#5, Vietnam, Example Site
 
-Status: draft for review. Date: 30 Dec 2026.
+Status: active; updated 30 Dec 2026 after live runs `plan-example-1` and `plan-example-2`.
 Goal: finish issues #1-#4 so a planned visit is sent the way the plan says, then verify each
 issue live against the Vietnam target `https://example.com/` (Vietnamese pages).
+
+## 0. Status update and new findings (30 Dec 2026)
+
+Done and live-verified:
+
+- Phase 0: ALPN `h2` confirmed live; exit IP geo is `0.0.0.0 VN UTC`.
+- Phase 1: VN country row, `www.google.com.vn` referrer + `hl=vi`, `--prefix /vi`, robots
+  parser and filtering, page-metadata queries, owner `--queries` file, `query_source` stored
+  in `referrers` and `visits`, no UTM markers.
+- Live transport (part of Phase 2): `crawl --live` sends GET over Blood TLS 1.3 + HTTP/2
+  (`http.H2Socket`, ALPN `h2`) with browser headers, session cookies, decoded `gzip`/`br`/
+  `zstd` bodies, and same-host link following. Live evidence: 10/10 `/vi` pages returned
+  `200 h2`; second run followed 4 and 3 same-host pages with zero errors.
+- Phase 3 basics: persistent `sessions`, `cookies` (per session + host), `session_events`,
+  `proxies` schema, exit geo check (blocks country mismatch), 403/429 stop with persisted
+  session state, stored `http_version`/`transport`/`proxy_label`/`ip_geo` on visits, Myuri
+  dwell/scroll timing.
+- PDD layout updated: `plans/src/http/live_get.md`, `plans/src/crawl/plan_pages.md`,
+  `plans/src/store/sessions.md` and matching research files.
+
+New findings and blockers:
+
+- Blood `http.H2Socket.connect` is public but only dials its own socket and fixes ALPN `h2`;
+  it cannot take an established stream/poller or a CONNECT tunnel. Blood issue #12822 asks
+  for exactly these APIs and is OPEN. Blood issue #495 (HTTP/SOCKS5 proxy support) is OPEN.
+  So CONNECT proxy and sticky proxy cannot be finished on the public Blood API yet without
+  vendoring/adapting Blood's TLS+HTTP/2 client stack.
+- Blood `pkg/tls` exposes a fixed `ClientConfig` (no custom cipher/extension/group list) and
+  keeps `client_hello`/`HelloPlan` private. The profile ClientHello (`src/tls/tls.blood`)
+  and policy HPACK encoder (`src/h2/hpack.blood`) remain models; the live wire uses Blood's
+  own ClientHello and HPACK coder. Issue #1 wire acceptance and issue #2 custom-ClientHello
+  acceptance stay open.
+- Blood issue #10767 (move `TrustStore.system()` to `tls.io`) and #7888 are open; trust
+  roots work on this Windows host via `std.sys.TlsRoots` under `http.Client.Host`.
+- Remaining gaps: CONNECT/sticky proxy, `Retry-After` parsing + per-IP rate budget,
+  `plans.robots_rules` storage for dry-run/live agreement, follow-up robots filtering in
+  `do_crawl`, deflate body decoding, Myuri timeline recorded only as timing (GET-only, no
+  DOM/JS), and Myuri real-link click targets beyond same-host follow order.
 
 ## 1. Target facts checked on 30 Dec 2026
 
@@ -41,10 +79,10 @@ recorded live run against `example.com/vi`.
 
 | Issue | Current state | Required end state |
 |---|---|---|
-| #1 HPACK `:path` | Encoder, Lean proof and Blood tests pass; never sent on a socket | Same bytes sent on the wire; a probe capture matches the h2e1 vector; no `0x45` on any path |
-| #2 Transport | HTTP/1.1 via `pkg/http` only; VN and site integration missing | Custom TLS 1.3 ClientHello, HTTP/2 preface, SETTINGS, WINDOW_UPDATE and HPACK block sent over TCP or CONNECT; target answers 200 over h2; transport recorded in SQLite |
-| #3 Session / proxy / behaviour | Per-visit in-memory cookie jar and link follow-up only | Persistent per-session cookies, sticky proxy/IP, exit-IP country/timezone check, dwell and scroll pacing, 403/429 backoff and rate budget, session/outcome rows in SQLite |
-| #4 UTM | Landing URL unchanged; `#4` closed | Live wire capture shows exact `/vi/...` landing, no `utm_*`, Referer on `www.google.com.vn`; add verification note to #4 |
+| #1 HPACK `:path` | Encoder, Lean proof and Blood tests pass; not on the wire | Same bytes sent on the wire; a probe capture matches the h2e1 vector; no `0x45` on any path |
+| #2 Transport | LIVE: Blood TLS 1.3 + HTTP/2 GET with browser headers, cookies, decoded bodies, same-host follow; profile ClientHello/HPACK encoder not on wire; no CONNECT | Custom TLS 1.3 ClientHello, policy HPACK, preface/SETTINGS/WINDOW_UPDATE over TCP or CONNECT; target answers 200 over h2; transport stored |
+| #3 Session / proxy / behaviour | Sessions, cookies, events, geo check, 403/429 stop and dwell timing are live; no proxy/CONNECT, no Retry-After/rate budget | Persistent per-session cookies, sticky proxy/IP, exit-IP country/timezone check, dwell and scroll pacing, 403/429 backoff and rate budget, session/outcome rows in SQLite |
+| #4 UTM | Landing URL unchanged; live runs show `/vi/...` exact landing and Referer on `www.google.com.vn`; `#4` closed | Done; evidence added in `docs/verification/LIVE_VERIFICATION.md` |
 
 ## 3. Work breakdown
 

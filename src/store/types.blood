@@ -90,6 +90,7 @@ pub struct ReferrerRow {
     pub query: str,
     pub referer: str,
     pub landing: str,
+    pub query_source: str,
 }
 
 @derive(sql.Row)
@@ -104,6 +105,7 @@ pub struct VisitRow {
     pub landing: str,
     pub referer: str,
     pub query: str,
+    pub query_source: str,
     pub source: str,
     pub fingerprint_id: str,
     pub profile_id: str,
@@ -130,6 +132,19 @@ pub struct VisitRow {
     pub pages_in_session: i64,
     pub bounce_pct: i64,
     pub behaviour: str,
+    pub http_version: str,
+    pub transport: str,
+    pub proxy_label: str,
+    pub ip_geo: str,
+}
+
+@derive(sql.Row)
+pub struct CookieRow {
+    pub session_id: str,
+    pub host: str,
+    pub name: str,
+    pub value: str,
+    pub updated_at: i64,
 }
 
 @derive(sql.Row)

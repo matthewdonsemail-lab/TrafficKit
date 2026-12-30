@@ -11,6 +11,7 @@ pub struct LiveResponse {
     pub body: str,
     pub error: str,
     pub set_cookies: Vec<str>,
+    pub decoded: bool,
 }
 
 priv fn status_digits(s: str) -> u64 {
@@ -24,7 +25,7 @@ priv fn status_digits(s: str) -> u64 {
 }
 
 priv fn live_error(what: str) -> LiveResponse {
-    LiveResponse { status: 0, http_version: "", body_len: 0, content_encoding: "", body: "", error: what.clone(), set_cookies: [] }
+    LiveResponse { status: 0, http_version: "", body_len: 0, content_encoding: "", body: "", error: what.clone(), set_cookies: [], decoded: false }
 }
 
 /// The `name=value` part of a Set-Cookie header value, or empty when malformed.
@@ -105,7 +106,17 @@ pub fn h2_get(url: str, host: str, headers: Vec<traffickit.http.Header>, cookie:
         }
     }
     http.H2Socket.close(move sock)
-    let body_text = std.text.from_utf8_lossy(mut_body.view_of())
+    // Decode the response body so 2xx HTML can be used for same-host link following.
+    let mut_decoded: Vec<u8> = []
+    let decoded_ok = false
+    if mut_encoding == "gzip" {
+        try { mut_decoded = std.compress.gzip.decompress(mut_body.view_of(), 4_194_304)?; decoded_ok = true } catch { _ => () }
+    } else if mut_encoding == "br" {
+        try { mut_decoded = brotli.decompress(mut_body.view_of(), 4_194_304)?; decoded_ok = true } catch { _ => () }
+    } else if mut_encoding == "zstd" {
+        try { mut_decoded = std.compress.zstd.decompress(mut_body.view_of(), 4_194_304)?; decoded_ok = true } catch { _ => () }
+    }
+    let body_text = if decoded_ok { std.text.from_utf8_lossy(mut_decoded.view_of()) } else { std.text.from_utf8_lossy(mut_body.view_of()) }
     LiveResponse {
         status: mut_status,
         http_version: mut_version,
@@ -114,5 +125,39 @@ pub fn h2_get(url: str, host: str, headers: Vec<traffickit.http.Header>, cookie:
         body: body_text,
         error: mut_error,
         set_cookies: mut_cookies,
+        decoded: decoded_ok,
     }
+}
+
+/// Exit IP geo result for the session check.
+pub struct GeoInfo {
+    pub ip: str,
+    pub country: str,
+    pub timezone: str,
+}
+
+priv fn json_field(text: str, key: str) -> str {
+    let pat = "\"${key}\""
+    let at = text.find_from(pat.clone(), 0) ?? std.u64.MAX
+    if at == std.u64.MAX { return "" }
+    let from = at + pat.len()
+    let colon = text.find_from(":", from) ?? std.u64.MAX
+    if colon == std.u64.MAX { return "" }
+    let q1 = text.find_from("\"", colon + 1) ?? std.u64.MAX
+    if q1 == std.u64.MAX { return "" }
+    let q2 = text.find_from("\"", q1 + 1) ?? std.u64.MAX
+    if q2 == std.u64.MAX { return "" }
+    text[q1 + 1..q2].clone()
+}
+
+/// Look up the direct exit IP country and timezone. `TRAFFICKIT_GEO_URL` can be added later.
+pub fn geo_lookup() -> GeoInfo
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+    fails { } {
+    let hs: Vec<traffickit.http.Header> = [
+        traffickit.http.Header { name: "accept".clone(), value: "application/json".clone() },
+        traffickit.http.Header { name: "user-agent".clone(), value: "TrafficKit/0.1".clone() },
+    ]
+    let resp = h2_get("https://ipinfo.io/json".clone(), "ipinfo.io".clone(), hs, "")
+    GeoInfo { ip: json_field(resp.body.clone(), "ip"), country: json_field(resp.body.clone(), "country"), timezone: json_field(resp.body, "timezone") }
 }

@@ -161,6 +161,7 @@ priv fn visit_row(plan_id: str, v: traffickit.traffic.Visit) -> VisitRow {
         landing: v.landing.clone(),
         referer: v.referer.clone(),
         query: v.query.clone(),
+        query_source: v.query_source.clone(),
         source: v.source.clone(),
         fingerprint_id: v.fingerprint_id.clone(),
         profile_id: v.profile_id.clone(),
@@ -187,6 +188,10 @@ priv fn visit_row(plan_id: str, v: traffickit.traffic.Visit) -> VisitRow {
         pages_in_session: v.pages_in_session.to_i64(),
         bounce_pct: v.bounce_pct.to_i64(),
         behaviour: std.json.encode(v.behaviour.clone()),
+        http_version: "",
+        transport: "",
+        proxy_label: "",
+        ip_geo: "",
     }
 }
 
@@ -206,6 +211,7 @@ priv fn visit_from_row(r: VisitRow) -> traffickit.traffic.Visit {
         landing: r.landing.clone(),
         referer: r.referer.clone(),
         query: r.query.clone(),
+        query_source: r.query_source.clone(),
         source: r.source.clone(),
         fingerprint_id: r.fingerprint_id.clone(),
         profile_id: r.profile_id.clone(),
@@ -244,6 +250,12 @@ pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
     } catch {
         _ => 0i64
     }
+    let _ = try { sql.exec("ALTER TABLE referrers ADD COLUMN query_source TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN query_source TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN http_version TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN transport TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN proxy_label TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN ip_geo TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
 }
 
 /// True when the fingerprints table has no rows.
@@ -346,13 +358,13 @@ priv fn write_plan(plan: traffickit.traffic.Plan, now: i64) -> i64 needs { sql.D
             mut_ord = mut_ord + 1
         }
         let google = traffickit.crawl.host_of(v.referer.clone())
-        let _ = sql.exec("INSERT INTO referrers (plan_id, country, google_domain, query, referer, landing) VALUES (?, ?, ?, ?, ?, ?)",
-            [sql.text(plan_id.clone()), sql.text(v.country.clone()), sql.text(google), sql.text(v.query.clone()), sql.text(v.referer.clone()), sql.text(v.landing.clone())])?
+        let _ = sql.exec("INSERT INTO referrers (plan_id, country, google_domain, query, referer, landing, query_source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [sql.text(plan_id.clone()), sql.text(v.country.clone()), sql.text(google), sql.text(v.query.clone()), sql.text(v.referer.clone()), sql.text(v.landing.clone()), sql.text(v.query_source.clone())])?
         let vr = visit_row(plan_id.clone(), v)
-        let _ = sql.exec("INSERT INTO visits (plan_id, n, at, session, visitor, page, landing, referer, query, source, fingerprint_id, profile_id, country, state, http_status, note, browser, os, device, user_agent, tls_profile, ja3, ja4, viewport_w, viewport_h, screen_w, screen_h, touch_points, canvas_noise, dwell_min_ms, dwell_max_ms, scroll_pct, pages_in_session, bounce_pct, behaviour) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        let _ = sql.exec("INSERT INTO visits (plan_id, n, at, session, visitor, page, landing, referer, query, query_source, source, fingerprint_id, profile_id, country, state, http_status, note, browser, os, device, user_agent, tls_profile, ja3, ja4, viewport_w, viewport_h, screen_w, screen_h, touch_points, canvas_noise, dwell_min_ms, dwell_max_ms, scroll_pct, pages_in_session, bounce_pct, behaviour) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [sql.text(vr.plan_id.clone()), sql.int(vr.n), sql.int(vr.at), sql.text(vr.session.clone()), sql.text(vr.visitor.clone()),
              sql.text(vr.page.clone()), sql.text(vr.landing.clone()), sql.text(vr.referer.clone()), sql.text(vr.query.clone()),
-             sql.text(vr.source.clone()), sql.text(vr.fingerprint_id.clone()), sql.text(vr.profile_id.clone()), sql.text(vr.country.clone()),
+             sql.text(vr.query_source.clone()), sql.text(vr.source.clone()), sql.text(vr.fingerprint_id.clone()), sql.text(vr.profile_id.clone()), sql.text(vr.country.clone()),
              sql.text(vr.state.clone()), sql.int(vr.http_status), sql.text(vr.note.clone()), sql.text(vr.browser.clone()), sql.text(vr.os.clone()),
              sql.text(vr.device.clone()), sql.text(vr.user_agent.clone()), sql.text(vr.tls_profile.clone()), sql.text(vr.ja3.clone()),
              sql.text(vr.ja4.clone()), sql.int(vr.viewport_w), sql.int(vr.viewport_h), sql.int(vr.screen_w), sql.int(vr.screen_h),
@@ -406,11 +418,52 @@ pub fn latest_plan_id() -> Option<str> needs { sql.Db } fails { sql.Error } {
     sql.scalar_opt<str>("SELECT id FROM plans ORDER BY generated_at DESC, rowid DESC LIMIT 1", [])?
 }
 
-/// Update one visit's state, HTTP status and note after a crawl step.
-pub fn mark_visit(plan_id: str, n: u64, state: str, http_status: u64, note: str)
+/// Update one visit's state, HTTP status, transport fields and note after a crawl step.
+pub fn mark_visit(plan_id: str, n: u64, state: str, http_status: u64, note: str, http_version: str, transport: str, proxy_label: str, ip_geo: str)
     needs { sql.Db } fails { sql.Error } {
-    let _ = sql.exec("UPDATE visits SET state = ?, http_status = ?, note = ? WHERE plan_id = ? AND n = ?",
-        [sql.text(state.clone()), sql.int(http_status.to_i64()), sql.text(note.clone()), sql.text(plan_id.clone()), sql.int(n.to_i64())])?
+    ensure_schema()?
+    let _ = sql.exec("UPDATE visits SET state = ?, http_status = ?, note = ?, http_version = ?, transport = ?, proxy_label = ?, ip_geo = ? WHERE plan_id = ? AND n = ?",
+        [sql.text(state.clone()), sql.int(http_status.to_i64()), sql.text(note.clone()), sql.text(http_version.clone()), sql.text(transport.clone()), sql.text(proxy_label.clone()), sql.text(ip_geo.clone()), sql.text(plan_id.clone()), sql.int(n.to_i64())])?
+}
+
+/// Create the session row if it does not exist and refresh its last-seen time.
+pub fn ensure_session(plan_id: str, session_id: str, visitor: str, fingerprint_id: str, profile_id: str, country: str, timezone: str, now: i64)
+    needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let _ = sql.exec("INSERT OR IGNORE INTO sessions (id, plan_id, visitor, fingerprint_id, profile_id, country, timezone, state, created_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+        [sql.text(session_id.clone()), sql.text(plan_id.clone()), sql.text(visitor.clone()), sql.text(fingerprint_id.clone()), sql.text(profile_id.clone()), sql.text(country.clone()), sql.text(timezone.clone()), sql.int(now), sql.int(now)])?
+    let _ = sql.exec("UPDATE sessions SET last_at = ? WHERE id = ?", [sql.int(now), sql.text(session_id.clone())])?
+}
+
+/// Store or replace one cookie for a session and target host (never sent to other hosts).
+pub fn save_cookie(session_id: str, host: str, name: str, value: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let _ = sql.exec("INSERT OR REPLACE INTO cookies (session_id, host, name, value, updated_at) VALUES (?, ?, ?, ?, ?)",
+        [sql.text(session_id.clone()), sql.text(host.clone()), sql.text(name.clone()), sql.text(value.clone()), sql.int(now)])?
+}
+
+/// Build the Cookie request header for a session and host from the saved cookie rows.
+pub fn session_cookies(session_id: str, host: str) -> str needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let rows = sql.query_as<CookieRow>("SELECT * FROM cookies WHERE session_id = ? AND host = ? ORDER BY name", [sql.text(session_id.clone()), sql.text(host.clone())])?
+    let parts: Vec<str> = []
+    for r in rows { parts.push("${r.name}=${r.value}") }
+    std.text.join(parts, "; ")
+}
+
+/// Record one session timeline event (page, dwell, scroll, blocked, rate_limited).
+pub fn record_event(session_id: str, at: i64, url: str, kind: str, value: str, note: str)
+    needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let _ = sql.exec("INSERT INTO session_events (session_id, at, url, kind, value, note) VALUES (?, ?, ?, ?, ?, ?)",
+        [sql.text(session_id.clone()), sql.int(at), sql.text(url.clone()), sql.text(kind.clone()), sql.text(value.clone()), sql.text(note.clone())])?
+}
+
+/// Mark a session blocked or rate limited with an optional unblock time.
+pub fn set_session_state(session_id: str, state: str, blocked_until: i64, note: str) needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let _ = sql.exec("UPDATE sessions SET state = ?, blocked_until = ?, note = ? WHERE id = ?",
+        [sql.text(state.clone()), sql.int(blocked_until), sql.text(note.clone()), sql.text(session_id.clone())])?
 }
 
 /// Count rows in one of the store tables (`fingerprints`, `profiles`, `plans`, `pages`,
@@ -424,6 +477,9 @@ pub fn table_count(table: str) -> u64 needs { sql.Db } fails { sql.Error } {
         } else if table == "referrers" { "SELECT count(*) FROM referrers"
         } else if table == "visits" { "SELECT count(*) FROM visits"
         } else if table == "runs" { "SELECT count(*) FROM runs"
+        } else if table == "sessions" { "SELECT count(*) FROM sessions"
+        } else if table == "cookies" { "SELECT count(*) FROM cookies"
+        } else if table == "session_events" { "SELECT count(*) FROM session_events"
         } else { "SELECT 0" }
     (sql.scalar<i64>(sql_text, [])?).to_u64()
 }
@@ -477,7 +533,7 @@ test "a plan saves and loads with visits, pages, referrers and profiles" {
         assert back.visits[5].n == 6
         assert back.profiles.len() == 6
         assert traffickit.store.latest_plan_id()? is .Some(_)
-        traffickit.store.mark_visit(plan.id.clone(), 1, "ok", 200, "sent")?
+        traffickit.store.mark_visit(plan.id.clone(), 1, "ok", 200, "sent", "h2", "tcp", "", "VN")?
         let state = sql.scalar<str>("SELECT state FROM visits WHERE plan_id = ? AND n = ?", [sql.text(plan.id.clone()), sql.int(1)])?
         assert state == "ok"
         let status = sql.scalar<i64>("SELECT http_status FROM visits WHERE plan_id = ? AND n = ?", [sql.text(plan.id.clone()), sql.int(1)])?
