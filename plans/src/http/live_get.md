@@ -1,3 +1,5 @@
+Status: ready to prove
+
 # `live_get` Specification
 
 | Author(s) | Tags |
@@ -6,13 +8,11 @@
 
 # Summary
 
-- **What it does:** Sends one browser-shaped GET over Blood TLS 1.3 + HTTP/2 (ALPN `h2`), returns status, headers' cookies, decoded body and error text, and looks up exit IP geo.
+- **What it does:** Sends one browser-shaped GET over Blood TLS 1.3 + HTTP/2 (ALPN `h2`), returns status, cookies, decoded body and error text, and supports the exit geo lookup.
 - **Entrypoints:**
-  - `src/http/live.blood` -> `h2_get`: one HTTP/2 GET with profile headers and optional Cookie header.
-  - `src/http/live.blood` -> `geo_lookup`: exit IP, country and timezone from ipinfo JSON.
-  - `src/http/live.blood` -> `cookie_pair`: turns a Set-Cookie value into `name=value`.
+  - `h2_get` → `h2_get`: Opens an HTTP/2 + TLS connection to `url`, sends one GET with profile headers and optional `cookie`, reads one response, decodes `gzip`, `br` or `zstd`, and returns `LiveResponse`.
 
-[Module](__plan__.md) · [Research](../../../research/src/http/live_get.md) · [Source](../../../src/http/live.blood)
+[Module](__plan__.md) · [Research](../../../research/src/http/live_get.md) · [Source](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/http/live.blood)
 
 ```mermaid
 flowchart LR
@@ -26,22 +26,33 @@ flowchart LR
 
 **Caption:** One live GET opens one HTTP/2 connection, sends browser headers, reads the response, and decodes compressed HTML so same-host links can be followed.
 
+The call is GET-only and same-origin per connection. It returns transport or protocol errors as an empty status with an error text. Certificate checks stay on through Blood trust roots. The profile ClientHello, policy HPACK on the wire and CONNECT proxy are outside this entrypoint; `geo_lookup`, `cookie_pair` and the caller-side 403/429 stop are covered in the research page.
+
 ## Decisions
 
-- **Is the profile ClientHello on the wire?** No. Blood `pkg/tls` and `pkg/http` do not expose a public custom ClientHello hook (`H2Socket.connect` takes a `ClientConfig` without cipher/extension lists). **Answer:** use Blood's verified TLS 1.3 + HTTP/2 client for the live path now; keep the profile ClientHello and policy HPACK encoder as models until the upstream API exists (see issue 2 and Blood issues #12822, #495).
-- **What happens on 403/429?** The caller stops the run and marks the session `blocked` or `rate_limited`; this function only reports status.
-- **What about proxy?** `H2Socket.connect` dials its own socket and fixes ALPN to `h2`; it cannot take an established CONNECT tunnel. **Answer:** direct TCP only in this unit; proxy is blocked on Blood issue #12822.
+- **Is the profile ClientHello on the wire?** No. Blood `pkg/tls` and `pkg/http` do not expose a public custom ClientHello hook. **Answer:** use Blood TLS 1.3 + HTTP/2 client for the live path and keep the profile ClientHello as a model.
+- **What happens on 403/429?** The caller stops the run and marks the session blocked or rate limited. **Answer:** this entrypoint only reports the status.
+- **What about proxy?** `H2Socket.connect` dials its own socket and cannot take a CONNECT tunnel. **Answer:** direct TCP only; proxy is blocked on Blood issue #12843.
 
 # Entrypoints
 
-## 1. `src/http/live.blood` -> `h2_get`
+## 1. `h2_get` → [`h2_get`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/http/live.blood#L41-L130)
 
 - **Description:** Opens an HTTP/2 + TLS connection to `url`, sends one GET with profile headers and optional `cookie`, reads one response, decodes `gzip`, `br` or `zstd`, and returns `LiveResponse`.
 
 ### Invariants
 
 <details>
-<summary>Only GET is sent, and headers match the profile order without HTTP/2 forbidden fields</summary>
+<summary>Only a GET is sent and HTTP/2 connection-specific headers are dropped</summary>
+
+```mermaid
+flowchart LR
+  H["browser profile headers"] --> F{"header is hop-by-hop?"}
+  F -->|"yes"| D["drop: connection, host, upgrade"]
+  F -->|"no"| K["send on HTTP/2 GET"]
+```
+
+**Caption:** Profile headers go out in order, except hop-by-hop headers that HTTP/2 forbids. Green: sent. Amber: dropped.
 
 **Tests**
 
@@ -61,29 +72,85 @@ Scenario: live GET records status and transport
 
 </details>
 
-## 2. `src/http/live.blood` -> `geo_lookup`
-
-- **Description:** Calls `https://ipinfo.io/json` through `h2_get` and reads `ip`, `country` and `timezone`.
-
-### Invariants
-
 <details>
-<summary>The geo check runs once before a country-scoped live run and blocks mismatch</summary>
+<summary>A decoded body is used for link extraction only when decoding succeeds</summary>
+
+```mermaid
+flowchart LR
+  B["response body"] --> E{"content-encoding"}
+  E -->|"gzip, br or zstd"| D["decode with 4 MiB cap"]
+  E -->|"identity"| T["read as text"]
+  D -->|"ok"| L["links readable"]
+  D -->|"error"| N["body kept, decoded false"]
+```
+
+**Caption:** Compressed HTML is decoded before link extraction; a decode error leaves the raw body and marks it not decoded. Green: usable body. Amber: fallback.
 
 **Tests**
 
 <details>
-<summary>Scenario: country mismatch blocks the run</summary>
+<summary>Scenario: compressed Example HTML yields same-host links</summary>
 
 ```gherkin
-@unit @passed
-Scenario: country mismatch blocks the run
-  Given a VN plan and an exit whose country is not VN
-  When  crawl --live starts
-  Then  it records crawl.geo_reject
-  And   no target request is sent
+@integration @passed
+Scenario: compressed Example HTML yields same-host links
+  Given a live visit to https://example.com/vi/brand-kit
+  When  h2_get reads the compressed response
+  Then  the body is decoded and same-host links are followed
 ```
 
 </details>
+
+</details>
+
+# Glossary
+
+<details>
+<summary>Glossary</summary>
+
+Shared vocabulary for humans and agents.
+
+## HTTP
+
+**HTTP/2**:
+The binary HTTP protocol negotiated with TLS ALPN `h2`. It carries one GET as a HEADERS frame on a stream.
+_Avoid_: h2 wire, binary HTTP
+
+**ALPN**:
+The TLS extension that picks `h2` during the handshake. A plain HTTP/1.1 response means the live path did not use HTTP/2.
+_Avoid_: protocol picker
+
+**HPACK**:
+The HTTP/2 header compression format. On the live path Blood encodes headers; the TrafficKit policy encoder is not on the wire yet.
+_Avoid_: header compression
+
+## Checking
+
+**Invariant**:
+A rule about what the code does that must hold in every case, checked by its **tests** and, where the tools allow, by a **formal spec** or **formal model**.
+_Avoid_: property, guarantee, promise
+
+**Test**:
+One concrete example of an **invariant**, with real values, checked against a **formal spec**, a **formal model**, or the running app.
+_Avoid_: SPOT
+
+**Formal spec**:
+The contract written on the code itself and proven against it.
+
+**Formal model**:
+A description of the code's behaviour in a modelling language, checked in place of the code.
+
+## Relationships
+
+- A **Test** checks one **Invariant**; a live GET produces one response.
+
+## Flagged ambiguities
+
+- "transport" meant both the TLS+TCP path and the stored `transport` field. Settled: stored field is `tcp`; TLS+HTTP/2 is the live path.
+
+## Trusted Computing Base
+
+**Blood HTTP/2 and TLS stack** *(assumed)*:
+Blood `http.H2Socket`, `pkg/tls` and trust roots perform the handshake, certificate check and HTTP/2 framing. → [`live.blood:41-130`](https://github.com/matthewdonsemail-lab/TrafficKit/blob/efcc84ca2e36e19490573ed1d30683a83fcd0d77/src/http/live.blood#L41-L130)
 
 </details>
