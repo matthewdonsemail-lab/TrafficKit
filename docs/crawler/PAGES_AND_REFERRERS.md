@@ -34,6 +34,6 @@ Google search page (or none, for privacy modes). TrafficKit's plan gives each vi
   Google organic results do not append `utm_*` tags, so the landing now equals `page`.
 - `source`: `"google"`
 
-`http.browser.browser_headers` sends `referer` and flips `sec-fetch-site` to `cross-site` when
-a referrer is present (`none` when empty). `browser_headers_follow` sends `same-origin` for the
-next page inside one visit. See `DOCS/safety/RULES.md`.
+`crawl` passes the visit's `referer` to blood-browser. The custom `http.browser.browser_headers`
+builder flips `sec-fetch-site` to `cross-site` when a referrer is present (`none` when empty),
+and `browser_headers_follow` sends `same-origin` for the next page inside one visit.

@@ -10,8 +10,8 @@ sequenceDiagram
   CLI->>CLI: referrer.keyword + search_url -> Google referer
   CLI->>CLI: pacing.schedule -> 60 times across 24h (BLAKE3 jitter)
   CLI->>STORE: save plan, pages, referrers, visits, profiles, run
-  CLI->>OP: summary + plan id (dry run)
-  OP->>CLI: traffickit crawl latest --live --limit 10
+  CLI->>OP: summary + plan id
+  OP->>CLI: traffickit crawl latest --limit 10
   CLI->>STORE: load plan + visits by id
   loop each visit
     CLI->>STORE: fingerprint by id

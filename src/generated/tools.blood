@@ -22,12 +22,11 @@ pub const ACTION_CHECK_TAGS: str = "checkTags"
 
 // Hook event names defined by schema.yaml.
 pub const HOOK_SESSION_START: str = "SessionStart"
-pub const HOOK_PRE_TOOL_USE: str = "PreToolUse"
 pub const HOOK_POST_TOOL_USE: str = "PostToolUse"
 pub const HOOK_STOP: str = "Stop"
 
 test "schema constants are populated" {
     assert traffickit.generated.TOOL_TRAFFIC_PLAN == "trafficPlan"
     assert traffickit.generated.ACTION_CRAWL_PLAN == "crawlPlan"
-    assert traffickit.generated.HOOK_PRE_TOOL_USE == "PreToolUse"
+    assert traffickit.generated.HOOK_POST_TOOL_USE == "PostToolUse"
 }

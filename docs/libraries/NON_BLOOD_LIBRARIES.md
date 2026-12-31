@@ -24,7 +24,7 @@ and commits are listed in `vendors/README.md`.
 | refraction-networking/utls | Go | no | Low-level ClientHello control for mimicry | Reference for the TLS ClientHello model in `src/tls`; not ported to a socket yet (issue 2) |
 | Myuri (`JWriter20/Myuri`) | Python + TypeScript | `vendors/myuri` (LGPL-3.0) | Driver-agnostic human-like browser behaviour: recorded cursor paths (cursory), clicks, notched/macOS wheel scrolling, Markov typing, seeded behavioural profile | `src/behaviour/` ports the seeded RNG, trait profile, click timings, wheel model (exact Myuri vectors), analytic cursor stroke and a simplified typing rhythm; each planned visit stores the timeline in `visits.behaviour` (issue 5). Full recorded trajectories (`cursory`) and the full Markov typer remain open. |
 | intoli/user-agents or UA datasets | JSON/JS | no | Large lists of user agents | `fingerprint` store + `--from` merge |
-| robots.txt parsers | many | no | Crawl permission | Not implemented yet; listed as a gap in `schema.yaml` |
+| robots.txt parsers | many | no | Crawl permission | Hand-written in `src/crawl/crawl.blood` (`robots_allows`); `plan` uses it, `crawl --live` follow-ups do not |
 | net/http clients | Go / Python | no | Socket + TLS + HTTP | Blood `pkg/http` for live fetch; custom ClientHello wiring is still a gap |
 
 Where the Blood code differs on purpose (JA4 hashing input, simplified HTTP/1.1 live path,

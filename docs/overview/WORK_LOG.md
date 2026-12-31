@@ -27,7 +27,7 @@ what was made, where it lives and how it was checked.
 | `src/pacing` | Equal visit slots over hours with keyed BLAKE3 jitter |
 | `src/http` | Browser header order, Sec-CH-UA, Sec-Fetch-*, Referer, HTTP/1.1 text, HTTP/2 headers |
 | `src/traffic` | `build_plan`, `summarize` |
-| `src/app` | CLI commands, store load/merge, plan write, dry/live crawl |
+| `src/app` | CLI commands, store load/merge, plan write, browser crawl |
 | `src/generated` | Tool constants that mirror `schema.yaml` |
 
 ## Phase 3: CLI, data and schema
@@ -37,7 +37,7 @@ what was made, where it lives and how it was checked.
   `data/sitemap.example.xml`, `data/sources.json`.
 - `schema.yaml`: tables, 7 MCP tools, 4 hook events, 5 actions. MCP stdio transport is not
   built yet.
-- `crawl --live` sends GETs through Blood `pkg/http` with browser headers. The custom TLS
+- `crawl` sends GETs through Blood `pkg/http` with browser headers. The custom TLS
   ClientHello and HTTP/2 framing are built and tested but not wired to the socket layer.
 
 ## Phase 4: Docs, workflow, first vendor
@@ -170,8 +170,8 @@ file the CLI had to decode rather than rows a database could query. The store is
 ## Phase 10: Blood packages instead of hand-written helpers
 
 - Removed `src/script/` (a hand-written DOM over `web_js`, plus string patches to Google's
-  `gtm.js`), `h2_post`, and the `web_js` dependency. `crawl --live` is GET only and same host
-  again, as `docs/safety/RULES.md` says.
+  `gtm.js`), `h2_post`, and the `web_js` dependency. `crawl` was GET only and same host
+  again at this point. Phase 15 replaced that: live crawl now runs page JavaScript.
 - URLs: `src/crawl` parses and resolves through `std.url` (WHATWG), so `../`, `?query` links,
   default ports and host case are handled.
 - Sitemaps: Blood's `xml` scanner (new first-party dependency, no capabilities) decodes entities
@@ -207,7 +207,7 @@ file the CLI had to decode rather than rows a database could query. The store is
 - `tags` holds back every request that sends data, not only Google's: becomeafish.com also runs
   Vercel's analytics from its own address, which the first version did not recognise.
 - `tags` and `version` no longer open `data/traffickit.db`; parallel checks used to fail on it.
-- `crawl --live` stores the wait it measured beside the planned one, and marks timeline steps as
+- `crawl` stores the wait it measured beside the planned one, and marks timeline steps as
   planned. The waits themselves are still close to zero. This change is typechecked, not run live.
 
 ## Phase 13: one labelled visit
@@ -218,7 +218,7 @@ file the CLI had to decode rather than rows a database could query. The store is
 
 ## Phase 14: crawl replays the planned profile
 
-- `crawl --live` now resolves each visit's `profile_id` in the plan's stored `profiles` instead
+- `crawl` now resolves each visit's `profile_id` in the plan's stored `profiles` instead
   of calling `profile.derive(fp, i)` with the loop index. A visit whose profile is missing is
   marked an error and skipped; it is not silently given an unrelated profile.
 - `profiles` rows now keep the identity fields (browser, os, device, user agent, platform,
@@ -229,7 +229,7 @@ file the CLI had to decode rather than rows a database could query. The store is
 
 ## Phase 15: live crawl runs page JavaScript
 
-- `crawl --live` now opens each planned visit (and same-host follow-up) in blood-browser instead
+- `crawl` now opens each planned visit (and same-host follow-up) in blood-browser instead
   of sending a raw `http.H2Socket` GET. The planned user agent, viewport, Accept-Language,
   Sec-CH-UA headers, referrer and session cookies are passed to the browser; page scripts run.
 - Rendered `document.links` drive same-host follow-ups, and the browser cookie jar updates the
@@ -239,16 +239,28 @@ file the CLI had to decode rather than rows a database could query. The store is
   HTTP 200, page JavaScript executed, one same-host page followed, state saved.
 - `src/browser` holds the argument builder, JSON answer reader and jar helpers with unit tests.
   A live crawl now needs blood-browser (same lookup as `tags` and `visit`).
+- Effect: because page scripts run, the site's analytics records each live crawl visit as a
+  Google organic visitor with the planned device and country. The visits carry no label.
+  Screen, memory, CPU, canvas, WebGL and time zone from the profile are not passed to the
+  browser, the behaviour steps are not performed, and planned start times are not used.
+
+## Phase 16: crawl is always live
+
+- Removed the dry-run branch and the `--live` flag. `crawl` always opens the planned visits in
+  blood-browser; there is no print-only mode and no `crawl.dry` run row.
+- Removed the dry-run `PreToolUse` hook so an MCP `trafficCrawl` call cannot trigger an
+  unexpected live run through the hook. Updated CLI help, `schema.yaml`, generated hook
+  constants, README, AGENTS and the docs to drop the flag and dry-run wording.
 
 ## Still open
 
 - Wire the custom ClientHello, HTTP/2 preface and HPACK blocks into a real socket transport
-  (`crawl --live` now goes through blood-browser; the custom transport is still not wired).
+  (`crawl` goes through blood-browser; the custom transport is still not wired).
 - Frame-level header-block split cap and DATA frame caps from the budget set are stored in
   `HpackPolicy` but not yet applied to outgoing frames (they matter when a block or upload
   exceeds one frame; the encoder currently emits one frame).
 - HPACK decoding/probing server not built; `hpack-server` can be used as the outside probe.
 - HTTP/3 (QPACK), cookie crumbs split into 20-byte pieces, and `proxy-authorization` scope per
   engine are not implemented.
-- MCP stdio transport, `robots.txt` check, and a source for live fingerprint updates remain
-  gaps as before.
+- MCP stdio transport, a `robots.txt` check on the links `crawl` follows (`plan` already
+  filters by it), and a source for live fingerprint updates remain gaps.

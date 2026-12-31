@@ -1,5 +1,5 @@
 /// TrafficKit command line: fingerprint store, UAP profiles, TLS digests, page discovery,
-/// traffic planning and (behind --live) the Blood HTTP crawl.
+/// traffic planning and the blood-browser crawl.
 namespace traffickit
 
 fn seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
@@ -244,7 +244,7 @@ fn do_plan(target: str, pages_file: str, sitemap_file: str, prefix: str, queries
     }
 }
 
-fn do_crawl(plan_path: str, live: bool, limit: u64, profiles: u64, per_hours: u64, db: str)
+fn do_crawl(plan_path: str, limit: u64, profiles: u64, per_hours: u64, db: str)
     needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, sql.Db, http.Client, http.HostLookup }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error, http.ClientError } {
     let .Some(gap) = traffickit.pacing.gap_ms(profiles, per_hours) else {
@@ -268,18 +268,8 @@ fn do_crawl(plan_path: str, live: bool, limit: u64, profiles: u64, per_hours: u6
     let store = load_or_seed_store()?
     let total = plan.visits.len()
     let n = if limit == 0 || limit > total { total } else { limit }
-    if !live {
-        say("rate cap: ${profiles} profiles per ${per_hours}h, at least ${gap}ms between visits")?
-        say("dry run: plan ${plan.id}, ${total} visits planned; pass --live to open ${n} of them in blood-browser (page JavaScript runs)")?
-        for i in 0..n {
-            let v = plan.visits[i].clone()
-            say("  #${v.n} ${v.browser}/${v.country} ${v.landing}")?
-            say("      behaviour: ${v.behaviour.steps.len()} steps, ${v.behaviour.move_points} move points, scroll ${v.behaviour.scroll_px}px in ${v.behaviour.scroll_events} ${v.behaviour.wheel_style} events, total ${v.behaviour.total_ms}ms")?
-        }
-        traffickit.store.record_run("crawl.dry", plan.seed, now, seconds(), "done", plan.id.clone())?
-        return
-    }
-    // Exit geo check before a country-scoped live run starts.
+    say("rate cap: ${profiles} profiles per ${per_hours}h, at least ${gap}ms between visits")?
+    // Exit geo check before a country-scoped run starts.
     let ip_geo = "".clone()
     if !plan.country.is_empty() {
         let gi = traffickit.http.geo_lookup()
@@ -469,7 +459,7 @@ fn run(cmd: Cmd) -> u8
         .Tls { profile_name, host } => { do_tls(profile_name, host)?; 0 },
         .Pages { file, url, html, json } => { do_pages(file, url, html, json)?; 0 },
         .Plan { target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief, db } => { do_plan(target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief, db)?; 0 },
-        .Crawl { plan, live, limit, profiles, per_hours, db } => { do_crawl(plan, live, limit, profiles, per_hours, db)?; 0 },
+        .Crawl { plan, limit, profiles, per_hours, db } => { do_crawl(plan, limit, profiles, per_hours, db)?; 0 },
         .Tags { url, json, test_port } => do_tags(url, json, test_port)?,
         .Visit { url } => do_visit(url)?,
         .Version => { say("${traffickit.APP_NAME} ${traffickit.APP_VERSION} (Blood 0.0.26)")?; 0 },

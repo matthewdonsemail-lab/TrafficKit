@@ -1,60 +1,91 @@
 # What TrafficKit is
 
-TrafficKit is a Blood monorepo for planning and running browser-like visits to a target website.
-It is the same kind of project tree as REPOS/CyberGTM (one folder per area, dotted namespaces,
-`schema.yaml`, `scripts/blood.ps1`), but its job is traffic planning rather than GTM search.
+TrafficKit drives traffic to a website. It opens the site's pages in a real browser engine
+(blood-browser), each visit under a made-up browser profile and with a Google search page as
+the `Referer`, lets the page's own JavaScript run so the site's analytics records the visit, and
+spreads the visits over hours. To the site and its analytics these visits look like visitors who
+clicked a Google organic result. Nothing in the request marks them as TrafficKit, and none of
+them is a person.
 
-It does five things, all in Blood:
+It is a Blood monorepo laid out like REPOS/CyberGTM (one folder per area, dotted namespaces,
+`schema.yaml`, `scripts/blood.ps1`).
 
-1. **Keeps a fingerprint store.** The SQLite file `data/traffickit.db` (table `fingerprints`,
-   read and written through `sql.Row` Blood structs in `src/store`) holds browser identities: browser,
-   engine, OS, device, country/locale/time zone, user agent, client hints, TLS profile name,
-   JA3 and JA4-style digests, HTTP/2 settings and header order. Templates come from the
-   curl_cffi browser targets vendored in `vendors/curl_cffi`; `fingerprints --synth` makes a
-   fresh set and `fingerprints --from URL` merges another store.
-2. **Scopes fingerprints by country.** Each fingerprint carries a country; `--country`, `--browser`
-   and `--device` filter the pool, and the summary counts how many fingerprints exist per country.
-3. **Derives User Agent Profiles (UAPs).** For each visit, a fingerprint is extended with
-   per-visitor variation: screen size, memory, CPU threads, touch points, canvas noise, WebGL
-   strings, dwell time, scroll depth, pages per session and bounce chance.
-4. **Turns a site into pages and a plan.** `pages` reads a sitemap or saved HTML and keeps
-   same-host page links. `plan` puts the pages in random order per cycle, assigns one profile per
-   visit, builds a country-matched Google search referrer, adds
-   `utm_source=google&utm_medium=organic&utm_campaign=organic` to the landing URL, and spreads
-   the visits over a number of hours using keyed BLAKE3 jitter.
-5. **Runs a plan.** `crawl` is a dry run by default. With `--live` it sends each visit as a GET
-   with browser-ordered headers, the Google Referer and the matching User-Agent through Blood's
-   own HTTP client (`pkg/http`). It only visits same-host pages from the plan.
+## What each command does
 
-The Blood variant of curl_cffi lives under `src/tls` and `src/h2`: a TLS 1.3 ClientHello builder
-with per-browser cipher/extension order and GREASE, JA3 and JA4-style digests, an HTTP/2 client
-connection preface (SETTINGS, WINDOW_UPDATE) and a policy-aware HPACK header encoder that
-follows each engine's representation choices (Chromium, Gecko, WebKit, nghttp2/curl_cffi),
-with RFC 7541 Huffman coding and the h2e1 policy fingerprint. The browser header layer is
-`src/http/browser.blood`. Research: `DOCS/research/SCRAPING_ENTHUSIASTS.md`.
+1. **`fingerprints` keeps a fingerprint store.** The SQLite file `data/traffickit.db` (table
+   `fingerprints`, read and written through `sql.Row` structs in `src/store`) holds browser
+   identities: browser, engine, OS, device, country/locale/time zone, user agent, client hints,
+   TLS profile name, JA3 and JA4-style digests, HTTP/2 settings and header order. They are
+   generated from the curl_cffi browser templates in `vendors/curl_cffi`
+   (`fingerprints --synth`), or merged from another store (`fingerprints --from URL`). They are
+   not captured from real users.
+2. **Country scoping.** `--country`, `--browser` and `--device` pick which fingerprints a plan
+   uses.
+3. **User Agent Profiles (UAPs).** Each visit gets a profile derived from one fingerprint, with
+   per-visitor variation: screen size, viewport, memory, CPU threads, touch points, canvas
+   noise, WebGL strings, dwell time, scroll depth, pages per session and bounce chance.
+4. **`plan` builds the visits.** It reads the site's sitemap (or saved HTML), drops pages that
+   `robots.txt` disallows, takes search queries from each page's title/headings/meta (or from an
+   owner `--queries` file), and puts the pages in random order. Each visit gets its own visitor
+   and session id, one profile, a country Google search URL for its query as `Referer` (for
+   example `https://www.google.com.vn/search?q=...&hl=vi`), the page URL unchanged as landing
+   (no `utm_*`), and a start time spread over `--hours` with keyed BLAKE3 jitter. Every visit
+   is written to the `visits` table.
+5. **`crawl` sends the visits.** For each visit it:
+   - checks the machine's exit IP country against the plan country and stops before any
+     request if they differ;
+   - opens the landing page in blood-browser with the profile's user agent, `Accept-Language`,
+     viewport and `Sec-CH-UA*` client hints, the Google search `Referer`, and the session's
+     stored cookies;
+   - lets the page's JavaScript run, so its analytics tags fire as for a normal visitor;
+   - waits the planned dwell time;
+   - if the plan gives the visit more than one page, opens up to `pages_in_session - 1`
+     same-host links taken from the rendered page, each with the previous page as `Referer`,
+     the same cookies, and the planned scroll time as a wait between pages;
+   - saves cookies and session events, and marks the visit in SQLite;
+   - stops the whole run on the first 403 or 429.
+   Visits start `--per-hours * 3600 / --profiles` seconds apart (60 an hour unless set); the
+   cap holds within one run, not across runs started side by side.
+6. **`visit` and `tags` are separate.** `visit` opens one of your pages once, as blood-browser
+   itself, with no referrer, and labels it `utm_source=traffickit&utm_medium=test`. `tags`
+   checks that a page's analytics tags fire and drops the hits. Neither uses plans or profiles.
 
-## What is real today and what is not
+## What the crawl does not do
+
+- The planned start times (`visits.at`) are not used. `crawl` sends the visits in plan order,
+  one every `--per-hours * 3600 / --profiles` seconds, starting now.
+
+- The planned screen size, memory, CPU, touch points, canvas noise, WebGL strings and time zone
+  are stored but not passed to the browser. Only user agent, language, viewport and client
+  hints are.
+- The planned cursor, wheel, click and typing steps (`visits.behaviour`) are stored but not
+  performed. The visit note says `(planned, not performed)`.
+- The custom TLS ClientHello and HTTP/2/HPACK encoder in `src/tls` and `src/h2` are not used on
+  the wire; blood-browser's own TLS and HTTP/2 are.
+- No proxy is used. The visits leave from the machine's own IP address.
+- Follow-up links are not checked against `robots.txt`; only `plan` filters pages by it.
+
+## What is built today
 
 | Part | State |
 |---|---|
 | Fingerprint store, synth, merge, country scope | Works, covered by tests |
 | UAP derivation | Works, covered by tests |
-| TLS ClientHello + JA3/JA4 digest builder | Works, covered by tests |
-| HTTP/2 preface + header block builder | Works, covered by tests |
-| Browser header builder and request text | Works, covered by tests |
-| Sitemap/HTML page discovery and shuffle | Works, covered by tests |
-| Google referrer and UTM landing | Works, covered by tests |
+| TLS ClientHello + JA3/JA4 digest builder | Works and tested; not used on the wire |
+| HTTP/2 preface + HPACK header block builder | Works and tested; not used on the wire |
+| Browser header builder | Works, covered by tests |
+| Sitemap/HTML page discovery, robots filtering, page-metadata queries, shuffle | Works, covered by tests |
+| Google search referrer (no UTM on the landing) | Works, covered by tests |
 | Keyed BLAKE3 pacing over hours | Works, covered by tests |
-| Plan build + summary + dry-run crawl | Works, run from the CLI |
-| Live crawl | Uses Blood `pkg/http` with browser headers. The custom ClientHello is **not yet wired into the socket layer**; live requests do not send the custom TLS fingerprint. |
-| GitHub Actions fingerprint refresh | Workflow written; runs Blood on a Ubuntu runner and commits the store. Not yet run on GitHub from this machine. |
-| MCP server transport | `schema.yaml` defines the MCP tools and their CLI commands. No separate MCP stdio server is built yet. |
-| Hooks | Hook definitions are in `schema.yaml` (same event shape as log's hooks); the host plugin that fires them is not in this repo. |
-| Fresh external fingerprint store | Not found yet. See `DOCS/fingerprints/SOURCES.md`. |
+| Plan build and summary | Works, run from the CLI |
+| Crawl | Works in blood-browser: page JavaScript runs, cookies per session, dwell wait, same-host follow-up pages, stop on 403/429, exit-IP geo check |
+| Behaviour timeline (cursor, wheel, typing) | Planned and stored; not performed |
+| GitHub Actions fingerprint refresh | Workflow written; refreshes the store on GitHub |
+| MCP server transport | Tools defined in `schema.yaml`; no stdio server built |
+| Hooks | Defined in `schema.yaml`; the host plugin that fires them is not in this repo |
 
-## Safe use
+## What the visits do to a site's numbers
 
-Only plan or crawl sites you own or have explicit permission to test. `crawl` is dry-run unless
-`--live` is given, it only sends GET requests to pages of one host from the plan, and it sends no
-forms, cookies or credentials. It does not yet read `robots.txt`, and a Referer/UTM marker is
-metadata, not proof that a visit came from Google. See `DOCS/safety/RULES.md`.
+A crawl adds visits to the site's analytics that it reports as Google organic visitors,
+with made-up devices and countries. They cannot be filtered out afterwards, because nothing
+marks them. The site's traffic reports include these visits.

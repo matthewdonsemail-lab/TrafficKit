@@ -27,14 +27,14 @@
 4. `hooks.log_hooks` — the same event shape as log's `.agents/hooks.json`, with commands that
    call the built CLI:
    - SessionStart: `./traffickit.exe version`
-   - PreToolUse (matcher `mcp_traffickit_trafficCrawl`): dry-run `crawl`
    - PostToolUse (matcher `mcp_traffickit_fingerprintsRefresh|run_command`): `fingerprints --json`
    - Stop: `version`
    The host plugin that fires hooks is not part of this repo; the definitions are the contract.
-5. `actions` — refreshFingerprints, scopeFingerprints, discoverPages, planTraffic, crawlPlan, checkTags,
-   with constraints. `crawlPlan` says plainly: dry run by default, live needs `--live`,
-   navigation stays on planned/same-host URLs, page JavaScript runs in blood-browser, no
-   forms/auth, **robots.txt not checked yet**.
+5. `actions` - refreshFingerprints, scopeFingerprints, discoverPages, planTraffic, crawlPlan, checkTags,
+   with constraints. `crawlPlan` says plainly: `crawl` is always live, navigation stays on
+   planned/same-host URLs, page JavaScript runs in blood-browser so the site's analytics counts
+   each visit (unlabelled, with a Google `Referer`), no forms/auth, **robots.txt not checked on
+   follow-up links** (`plan` filters planned pages by it).
 
 ## MCP transport
 

@@ -45,7 +45,7 @@ Channel ids seen: `#general` `737009125862408277`, `#non-js-scraping` `830411981
 ## Project review against these findings
 
 These are the gaps found by reading `src/` and comparing it with the findings above. Each gap
-has a GitHub issue and a draft in `docs/issues/`.
+has a GitHub issue.
 
 | Issue | Gap | Evidence | Status |
 |---|---|---|---|
@@ -87,7 +87,3 @@ analytics); nothing there contradicts issue 4's fix, so no library was added for
 
 - [Scraping Enthusiasts HPACK research](SCRAPING_ENTHUSIASTS.md)
 - [System overview](../overview/SYSTEM_OVERVIEW.md)
-- Issue drafts: [001](../issues/001-hpack-path-representation.md),
-  [002](../issues/002-live-transport-not-wired.md),
-  [003](../issues/003-session-proxy-behaviour-gap.md),
-  [004](../issues/004-organic-utm-markers.md)

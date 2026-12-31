@@ -51,10 +51,9 @@ pub enum Cmd {
         @cli.Command(help: "print the summary only") brief: bool,
         @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
     },
-    @cli.Command(help: "run a saved plan in blood-browser with page JavaScript enabled; dry-run unless --live")
+    @cli.Command(help: "run a saved plan in blood-browser with page JavaScript enabled")
     Crawl {
         @cli.Command(positional: true, help: "plan id in data/traffickit.db, 'latest', or a legacy plan JSON export") plan: str,
-        @cli.Command(help: "really send the requests") live: bool,
         @cli.Command(default: "0", help: "send at most this many visits; 0 means all") limit: u64,
         @cli.Command(default: "60", help: "at most this many profiles in each --per-hours; at least 1") profiles: u64,
         @cli.Command(default: "1", help: "the hours that --profiles is counted over, such as 24 for a daily cap") per_hours: u64,

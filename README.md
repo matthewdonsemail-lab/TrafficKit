@@ -1,12 +1,18 @@
 # TrafficKit
 
-**Browser-profile traffic planning in [Blood](https://github.com/anomalyco/blood).**
+**Drives browser traffic to a website, written in [Blood](https://github.com/anomalyco/blood).**
 
-TrafficKit is a Blood monorepo, laid out like `REPOS/CyberGTM` (one folder per area, types and
-constants in their own files, dotted namespaces, `schema.yaml`, `scripts/blood.ps1`), that keeps
-a fingerprint store, derives User Agent Profiles (UAPs), builds browser-faithful TLS / HTTP/2 /
-header identities, turns a site's pages into a random-order plan with Google referrers, and
-spreads the visits over hours with keyed BLAKE3.
+TrafficKit drives traffic to a website. `crawl` opens the site's pages in blood-browser
+under made-up browser profiles, with a Google search page as `Referer`, runs the page's
+JavaScript so the site's analytics counts each visit, and spaces the visits out over hours. The
+site's analytics reports them as Google organic visitors; nothing marks them as TrafficKit and
+none of them is a person. See `docs/overview/WHAT_IS_TRAFFICKIT.md` for exactly what is sent.
+
+It is a Blood monorepo, laid out like `REPOS/CyberGTM` (one folder per area, types and
+constants in their own files, dotted namespaces, `schema.yaml`, `scripts/blood.ps1`). It keeps
+a fingerprint store, derives User Agent Profiles (UAPs), builds TLS / HTTP/2 / header
+identities, turns a site's pages into a random-order plan with Google referrers, and paces the
+visits.
 
 It uses **Blood only**: the dependency list is Blood's own `http` and `sql` / `sql.sqlite`
 packages; `vendors/curl_cffi` and `vendors/browserforge` are reference clones whose browser
@@ -63,8 +69,8 @@ sequenceDiagram
   CLI->>CLI: referrer.keyword + search_url -> Google referer
   CLI->>CLI: pacing.schedule -> 60 times across 24h (BLAKE3 jitter)
   CLI->>STORE: save plan, pages, referrers, visits, profiles, run
-  CLI->>OP: summary + plan id (dry run)
-  OP->>CLI: traffickit crawl latest --live --limit 10
+  CLI->>OP: summary + plan id
+  OP->>CLI: traffickit crawl latest --limit 10
   CLI->>STORE: load plan + visits by id
   loop each visit
     CLI->>STORE: fingerprint by id
@@ -111,7 +117,7 @@ flowchart LR
 | Random | `src/rng` | BLAKE3 keyed derivation, ranges, indexes, hex |
 | Tags | `src/tags` | Opens your own page in blood-browser as itself and lists the tags that fire; analytics hits are dropped |
 | Browser | `src/browser` | Opens planned visits in blood-browser with the planned user agent, referrer, cookies and viewport so page JavaScript runs; reads rendered links and cookies |
-| App | `src/app` | CLI commands, SQLite-backed store, file and URL merge, plan save (optional JSON export), dry/live crawl by plan id or `latest` |
+| App | `src/app` | CLI commands, SQLite-backed store, file and URL merge, plan save (optional JSON export), browser crawl by plan id or `latest` |
 | Schema | `schema.yaml`, `src/generated/tools.blood` | Tables, MCP tools, hooks, actions |
 
 ## Build and test
@@ -155,9 +161,9 @@ wrapper finds them, the same way CyberGTM's does:
 # optional JSON export of a plan (for reading or old tooling)
 .\traffickit.exe plan https://example.com --sitemap data/sitemap.example.xml --count 18 --hours 6 --country GB --seed 3 --out data/plan.example.json
 
-# dry-run the newest stored plan (default); add --live to open each visit in blood-browser (page JavaScript runs)
+# open each visit of the newest stored plan in blood-browser (page JavaScript runs)
 .\traffickit.exe crawl latest
-.\traffickit.exe crawl latest --live --limit 5
+.\traffickit.exe crawl latest --limit 5
 .\traffickit.exe crawl latest --db data/other.db --profiles 20 --per-hours 24
 .\traffickit.exe visit https://becomeafish.com/   # one real visit, shown in Analytics as traffickit / test
 .\traffickit.exe tags https://cyber.cheatingkit.com/   # exits 0 only when every tag the page asked for started
@@ -184,7 +190,7 @@ URL when you have one are in `DOCS/fingerprints/SOURCES.md`.
 - `blood check`, `blood test` (34 tests, including the schema constants test, RFC 7541
   Huffman vectors, the HPACK policy cases and the SQLite store round-trips), and
   `blood build -o traffickit.exe` pass.
-- Ran: `fingerprints --synth`, `fingerprints --country GB`, `plan`, and dry-run `crawl latest`.
+- Ran: `fingerprints --synth`, `fingerprints --country GB`, `plan`, and `crawl latest`.
   They wrote and read `data/traffickit.db` (SQLite: 24 fingerprints, 1 plan, 18 visits,
   18 profiles, 18 referrers, 6 pages, 3 runs); the old `data/fingerprints.json` and
   `data/plan.example.json` store files are removed.
@@ -195,8 +201,10 @@ URL when you have one are in `DOCS/fingerprints/SOURCES.md`.
 - **Known gap:** live visits need blood-browser (`$BLOOD_BROWSER`, `~/.blood-browser`, or PATH).
   The custom TLS ClientHello / HTTP/2 preface built in `src/tls` and `src/h2` is not wired into
   the browser transport. HPACK header blocks are encoded per engine policy but sent as one
-  frame (split and DATA frame caps are stored on `HpackPolicy`, not applied yet). `robots.txt`
-  is not checked by `crawl --live`. These are stated in `schema.yaml` and the docs.
+  frame (split and DATA frame caps are stored on `HpackPolicy`, not applied yet). `plan` drops
+  pages `robots.txt` disallows; `crawl` does not check follow-up links against it.
+  Planned cursor/wheel/typing steps are stored but not performed, and planned start times are
+  not used (live visits go out at a fixed gap from now).
 
 ## Docs
 
@@ -205,7 +213,6 @@ URL when you have one are in `DOCS/fingerprints/SOURCES.md`.
 - `DOCS/overview/SYSTEM_OVERVIEW.md` (system outline: SQLite storage, traffic plan and crawl, HPACK review, issues)
 - `DOCS/overview/COMPLETION_SPEC.md` (work breakdown for issues #1-#4, Vietnam and Example Site; live verification plan)
 - `DOCS/research/BEST_PRACTICES.md` (Scraping Enthusiasts best practices, GitHub library research, vendoring)
-- `docs/issues/` (issue drafts and GitHub research updates)
 - `DOCS/architecture/BLOOD_VARIANT.md`
 - `DOCS/research/SCRAPING_ENTHUSIASTS.md` (HPACK h2e1 policy, UA context, libraries from Scraping Enthusiasts)
 - `DOCS/fingerprints/SOURCES.md`, `DOCS/fingerprints/COUNTRY_SCOPING.md`
@@ -215,10 +222,3 @@ URL when you have one are in `DOCS/fingerprints/SOURCES.md`.
 - `DOCS/pacing/CRYPTO_PACING.md`
 - `DOCS/schema/HOOKS_MCP_TOOLS.md`
 - `DOCS/libraries/NON_BLOOD_LIBRARIES.md`
-- `DOCS/safety/RULES.md`
-
-## Rules
-
-Use TrafficKit only on sites you own or have permission to test. Live crawl is opt-in, opens
-planned pages (with same-host links) in blood-browser so their JavaScript runs, and is marked in
-`schema.yaml` as not yet checking `robots.txt`. See `DOCS/safety/RULES.md`.
