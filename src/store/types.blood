@@ -157,6 +157,18 @@ pub struct CookieRow {
 }
 
 @derive(sql.Row)
+pub struct ProxyRow {
+    pub id: str,
+    pub label: str,
+    pub url_ref: str,
+    pub country: str,
+    pub sticky_key: str,
+    pub state: str,
+    pub last_used_at: i64,
+    pub blocked_until: i64,
+}
+
+@derive(sql.Row)
 pub struct RunRow {
     pub id: i64,
     pub kind: str,

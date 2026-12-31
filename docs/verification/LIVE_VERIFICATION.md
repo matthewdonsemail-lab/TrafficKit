@@ -67,9 +67,13 @@ This run also verified persistent `sessions`/`cookies`/`session_events`, transpo
   keeps `client_hello`/`HelloPlan` private and exposes no custom cipher/extension config.
 - The HPACK policy encoder (`src/h2/hpack.blood`) is not on the wire; Blood's HTTP/2 client
   encodes headers itself.
-- No CONNECT/sticky proxy. `http.H2Socket.connect` dials its own socket and cannot accept an
-  established stream. Blood open issues #12822 (forward-proxy and stream/poller APIs) and
-  #495 (HTTP/SOCKS5 proxy support) block this on public APIs.
+- Proxy pools for `crawl` are implemented through blood-browser's `--proxy` (issue #11):
+  one deterministic, country-matched proxy per session, per-session exit geo through that
+  proxy, metadata-only storage and cooldown on 403/429 or proxy errors. Covered by unit tests
+  and a loopback proxy integration test; no live external proxy run has been recorded here
+  yet (needs an owner-supplied proxy URL in the environment). TrafficKit's own Blood
+  `http.H2Socket` path still has no CONNECT/sticky proxy (`http.H2Socket.connect` dials its
+  own socket; Blood issues #12822 and #495 remain open for that path).
 - `Retry-After` parsing, per-IP rate budget, `plans.robots_rules` storage and follow-up
   robots filtering in `do_crawl` are still open.
 - Deflate body decoding is not wired. (Superseded for live crawl: since Phase 15 it runs pages

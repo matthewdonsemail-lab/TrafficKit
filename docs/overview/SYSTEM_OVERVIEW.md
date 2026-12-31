@@ -116,25 +116,33 @@ enters the plan id and export only.
 
 ## 4. How traffic is sent (`crawl`)
 
-`do_crawl(plan_path, limit, profiles, per_hours)`:
+`do_crawl(plan_path, proxy_url, proxy_file, limit, profiles, per_hours, db)`:
 
 1. Resolve the plan: `latest` -> `store.latest_plan_id()` + `load_plan`; a value ending in
    `.json` -> legacy read-only decode; anything else -> `load_plan(plan_id)`.
-2. If the plan has a country, look up the machine's exit IP (`http.geo_lookup`); on a country
-   mismatch record `crawl.geo_reject` and send nothing.
+2. Load and validate any `--proxy-url` / `--proxy-file` pool before any target request. With
+   no pool and a plan country, look up the machine's exit IP (`http.geo_lookup`); on a country
+   mismatch record `crawl.geo_reject` and send nothing. With a pool, exit geo is checked per
+   session through the chosen proxy instead.
 3. For each of the first `limit` visits (0 = all):
    - in plan order, wait until `gap_ms(profiles, per_hours)`
      has passed since the previous visit started (the planned `visits.at` times are not used);
    - find the fingerprint by `v.fingerprint_id` and the exact profile with
      `traffic.profile_for`; a missing profile marks the visit an error and skips it;
+   - with a proxy pool, reuse the session's bound `proxy_id` or deterministically select a
+     country-compatible available proxy, check exit geo via `browser.proxy_geo` through that
+     proxy, skip visibly on mismatch/cooling/unavailable (no direct fallback), and bind
+     `proxy_id`/`exit_ip`/country/timezone on the session;
    - `ensure_session` and load the session's stored cookies for the plan host;
-   - `browser.load(v.landing, fp, uap, v.referer, cookie, jar)`: runs
-     `blood-browser eval --json` with `--user-agent` (the profile's), `--language`,
-     `--viewport`, `Referer:` (the Google search URL), `Sec-CH-UA*` headers and the cookies.
-     The page's JavaScript runs, so its analytics tags fire. The browser reports status, title
-     and rendered links;
+   - `browser.load(v.landing, fp, uap, v.referer, cookie, jar, proxy_url)`: runs
+     `blood-browser eval --json` with `--proxy` when a proxy is bound, `--user-agent` (the
+     profile's), `--language`, `--viewport`, `Referer:` (the Google search URL), `Sec-CH-UA*`
+     headers and the cookies. The page's JavaScript runs, so its analytics tags fire. The
+     browser reports status, title and rendered links;
    - save the jar's cookies for the session; on 403/429 mark the session `blocked`/
-     `rate_limited` for an hour and stop the whole run; on status 0 mark an error;
+     `rate_limited` for an hour, cool the bound proxy down and stop the whole run; on status 0
+     mark an error (and for a proxied visit cool the proxy down briefly and record a distinct
+     `proxy_error` event);
    - sleep `behaviour.dwell_ms` and record the measured wait;
    - if `pages_in_session > 1` and the landing answered 2xx, shuffle the rendered same-host
      links and open up to `pages_in_session - 1` of them the same way, with the previous page
@@ -143,11 +151,19 @@ enters the plan id and export only.
      `browser js waited=…ms steps=N (planned, not performed) pages=N cookies=true`.
    After the loop, insert a `crawl.live` run row (`done` or `blocked`).
 
+With `--proxy-url` or `--proxy-file`, `do_crawl` loads and validates the proxy pool, binds
+one deterministic country-compatible proxy to each session, checks exit geo through that proxy
+in blood-browser, passes `--proxy URL` on the landing page and every same-host follow-up, and
+stores only `url_ref` metadata in `proxies` (never credentials). A 403/429 or proxy transport
+failure cools the proxy down (`state`/`blocked_until`) so later runs skip it; a configured pool
+never falls back to direct and a session never rotates mid-run.
+
 Not done by `do_crawl` today: passing screen size, memory, CPU, touch points, canvas noise,
 WebGL strings or time zone to the browser; performing the cursor/wheel/typing steps; using the
 planned start times; sending the custom TLS ClientHello, HTTP/2 SETTINGS or HPACK policy (the
-browser uses its own); any proxy; `Retry-After` handling; robots checks on follow-up links.
-Nothing in a live visit identifies it as TrafficKit to the site or its analytics.
+browser uses its own); proxy CONNECT in TrafficKit's own Blood HTTP/2 path; `Retry-After`
+handling; robots checks on follow-up links. Nothing in a live visit identifies it as
+TrafficKit to the site or its analytics.
 
 ## 5. The browser identity stack
 
@@ -221,9 +237,9 @@ not by a machine-checked refinement.
   not send TLS/HTTP/2/HPACK. Converted so far: H2 header filter for connection-specific
   fields and version-matched `accept-encoding` with Blood tests. Wire transport remains open.
 - [Issue 3](https://github.com/matthewdonsemail-lab/TrafficKit/issues/3): session and proxy
-  gap. Converted so far: Blood `http.Client.Cookies` jar per visit and same-host follow-up
-  pages for `pages_in_session`. Proxy affinity, dwell waits, 403/429 backoff and persisted
-  sessions remain open.
+  gap. Closed after the live-crawl work; the proxy-pool/session remainder is superseded by
+  issue #11 (sticky country-matched proxy pools, per-session geo, cooldowns and
+  metadata-only storage).
 - [Issue 4](https://github.com/matthewdonsemail-lab/TrafficKit/issues/4): synthetic UTM
   markers on Google organic landing URLs. Fixed: `organic_landing` keeps the page URL, with
   updated Blood tests and docs; issue closed.

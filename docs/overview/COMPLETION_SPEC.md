@@ -8,6 +8,12 @@ Status: active; updated 30 Dec 2026 after live runs `plan-example-1` and `plan-e
 > blood-browser with its JavaScript running, so the site's analytics records the visit as a
 > Google organic visitor, unlabelled. What is actually sent is in
 > `docs/overview/WHAT_IS_TRAFFICKIT.md`.
+>
+> **Note, 31 Dec 2026 (issue #11).** The proxy-pool/session remainder of issue #3 is now
+> implemented through blood-browser's `--proxy` (see `WORK_LOG.md` Phase 17): sticky
+> country-matched pools, per-session exit geo, cooldowns and metadata-only storage. Statements
+> below that CONNECT/sticky proxy is blocked apply only to TrafficKit's own Blood
+> `http.H2Socket` path, which `crawl` no longer uses for live visits.
 Goal: finish issues #1-#4 so a planned visit is sent the way the plan says, then verify each
 issue live against the Vietnam target `https://example.com/` (Vietnamese pages).
 

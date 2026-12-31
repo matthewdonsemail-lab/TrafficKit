@@ -1,0 +1,26 @@
+/// A crawler proxy pool entry. `url` is runtime-only and must never be written to SQLite,
+/// stdout or an error message; `url_ref` is the safe metadata that may be stored.
+namespace traffickit.proxy
+
+@derive(std.Json)
+pub struct ProxyEntry {
+    pub id: str = "",
+    pub label: str = "",
+    pub url: str = "",
+    pub url_ref: str = "",
+    pub country: str = "",
+    pub sticky_key: str = "",
+    pub state: str = "active",
+    pub last_used_at: i64 = 0,
+    pub blocked_until: i64 = 0,
+}
+
+/// Problems with a proxy pool or proxy selection.
+pub enum Error {
+    /// A proxy-file line is not valid.
+    Malformed { line: u64, message: str }
+    /// A `env:NAME` proxy URL names an unset variable.
+    MissingEnv { name: str }
+    /// No supplied proxy fits the session's country or every one is cooling down.
+    NoCompatible { country: str }
+}

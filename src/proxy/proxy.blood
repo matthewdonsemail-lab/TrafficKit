@@ -1,0 +1,316 @@
+/// Proxy pool parsing, validation, deterministic session assignment and credential redaction.
+/// A proxy URL can be HTTP(S) or SOCKS5; an `env:NAME` reference resolves the URL from the
+/// environment at crawl time. Raw URLs live only in memory.
+namespace traffickit.proxy
+
+/// True for an HTTP(S) or SOCKS5 proxy URL with a host and a port.
+pub fn valid_url(raw: str) -> bool {
+    let parsed = std.url.parse(raw.clone()) catch { std.Malformed { .. } => return false }
+    if parsed.scheme != "http" && parsed.scheme != "https" && parsed.scheme != "socks5" && parsed.scheme != "socks5h" {
+        return false
+    }
+    if parsed.host.is_empty() {
+        return false
+    }
+    parsed.port is .Some(_)
+}
+
+priv fn env_ref(raw: str) -> str {
+    if raw.starts_with("env:") { raw[4..].trim().clone() } else { "" }
+}
+
+priv fn resolve_ref(raw: str, line: u64) -> str needs { std.sys.Env } fails { Error } {
+    let name = env_ref(raw.clone())
+    if name.is_empty() {
+        if raw.starts_with("env:") {
+            fail Error.Malformed { line, message: "empty env: reference" }
+        }
+        return raw.clone()
+    }
+    match std.sys.Env.var(name.clone()) {
+        .Some(value) => value.trim().clone(),
+        .None => fail Error.MissingEnv { name: name.clone() },
+    }
+}
+
+priv fn parse_one(line: str, line_no: u64, index: u64) -> Option<ProxyEntry>
+    needs { std.sys.Env } fails { Error } {
+    let trimmed = line.trim().clone()
+    if trimmed.is_empty() || trimmed.starts_with("#") { return .None }
+    let parts = std.text.split(trimmed.clone(), "|")
+    let label = "".clone()
+    let raw_url = "".clone()
+    let country = "".clone()
+    let sticky = "".clone()
+    if parts.len() == 1 {
+        label = "proxy-${index}"
+        raw_url = parts[0].trim().clone()
+        country = ""
+        sticky = ""
+    } else {
+        if parts.len() < 2 || parts.len() > 4 {
+            fail Error.Malformed { line: line_no, message: "expected label|url|country|sticky_key" }
+        }
+        label = parts[0].trim().clone()
+        raw_url = parts[1].trim().clone()
+        country = if parts.len() >= 3 { parts[2].trim().clone() } else { "" }
+        sticky = if parts.len() >= 4 { parts[3].trim().clone() } else { "" }
+        if label.is_empty() || raw_url.is_empty() {
+            fail Error.Malformed { line: line_no, message: "label and proxy URL cannot be empty" }
+        }
+    }
+    if raw_url.is_empty() {
+        fail Error.Malformed { line: line_no, message: "proxy URL cannot be empty" }
+    }
+    let url = resolve_ref(raw_url.clone(), line_no)?
+    let sample = url.replace("{session}", "session").replace("{sticky}", "sticky")
+    if !valid_url(sample) {
+        fail Error.Malformed { line: line_no, message: "proxy URL must be http(s) or socks5 with a host and port" }
+    }
+    let safe_ref = if env_ref(raw_url.clone()).is_empty() { "runtime:${label}" } else { "env:${env_ref(raw_url.clone())}" }
+    .Some(ProxyEntry {
+        id: label.clone(),
+        label: label,
+        url: url,
+        url_ref: safe_ref,
+        country: std.text.ascii_upper_str(country),
+        sticky_key: sticky,
+        state: "active",
+        last_used_at: 0,
+        blocked_until: 0,
+    })
+}
+
+priv fn id_taken(entries: Vec<ProxyEntry>, id: str) -> bool {
+    for e in entries {
+        if e.id == id { return true }
+    }
+    false
+}
+
+priv fn append_unique(mut out: Vec<ProxyEntry>, entry: ProxyEntry) {
+    let base = entry.id.clone()
+    let candidate = base.clone()
+    let suffix: u64 = 2
+    while id_taken(out.clone(), candidate.clone()) {
+        candidate = "${base}-${suffix}"
+        suffix += 1
+    }
+    out.push(ProxyEntry {
+        id: candidate,
+        label: entry.label.clone(),
+        url: entry.url.clone(),
+        url_ref: entry.url_ref.clone(),
+        country: entry.country.clone(),
+        sticky_key: entry.sticky_key.clone(),
+        state: entry.state.clone(),
+        last_used_at: entry.last_used_at,
+        blocked_until: entry.blocked_until,
+    })
+}
+
+/// Parse a proxy-file text into validated entries. Blank lines and `#` comments are ignored.
+/// A line is `label|url[|country[|sticky_key]]`; a bare `url` gets label `proxy-N`.
+pub fn parse_pool(text: str) -> Vec<ProxyEntry> needs { std.sys.Env } fails { Error } {
+    let out: Vec<ProxyEntry> = []
+    let line_no: u64 = 0
+    for line in std.text.split(text.clone(), "\n") {
+        line_no += 1
+        match parse_one(line, line_no, line_no)? {
+            .Some(entry) => append_unique(mut out, entry.clone()),
+            .None => (),
+        }
+    }
+    out
+}
+
+/// Build the runtime pool from an optional single proxy URL and optional proxy-file text.
+/// Neither being set returns an empty pool, which means direct egress.
+pub fn load_pool(proxy_url: str, file_text: str) -> Vec<ProxyEntry> needs { std.sys.Env } fails { Error } {
+    let out: Vec<ProxyEntry> = []
+    if !proxy_url.trim().is_empty() {
+        let line = "proxy-1|${proxy_url.trim().clone()}"
+        match parse_one(line, 1, 1)? {
+            .Some(entry) => append_unique(mut out, entry.clone()),
+            .None => (),
+        }
+    }
+    if !file_text.trim().is_empty() {
+        for entry in parse_pool(file_text.clone())? {
+            append_unique(mut out, entry.clone())
+        }
+    }
+    out
+}
+
+/// Concrete proxy URL for one session, applying `{session}` and `{sticky}` placeholders.
+pub fn url_for(entry: ProxyEntry, session_id: str) -> str {
+    let out = entry.url.replace("{session}", session_id.clone())
+    if entry.sticky_key.is_empty() {
+        out
+    } else {
+        out.replace("{sticky}", entry.sticky_key.clone())
+    }
+}
+
+/// True when the entry is usable at `now` (not cooling down from a block or proxy error).
+pub fn available(entry: ProxyEntry, now: i64) -> bool {
+    entry.blocked_until <= now
+}
+
+/// True when the entry's declared country fits the visit's country.
+pub fn country_matches(entry: ProxyEntry, country: str) -> bool {
+    entry.country.is_empty() || country.is_empty() || entry.country == country
+}
+
+/// Deterministically pick one available, country-compatible proxy for a session.
+pub fn select(pool: Vec<ProxyEntry>, session_id: str, country: str, now: i64) -> Option<ProxyEntry> {
+    let choices: Vec<ProxyEntry> = []
+    for e in pool {
+        if available(e.clone(), now) && country_matches(e.clone(), country.clone()) {
+            choices.push(e.clone())
+        }
+    }
+    if choices.is_empty() { return .None }
+    let idx = traffickit.rng.index(0, "proxy.assign:${session_id}", 0, choices.len())
+    .Some(choices[idx].clone())
+}
+
+/// Find a specific proxy by id in the runtime pool.
+pub fn find(pool: Vec<ProxyEntry>, id: str) -> Option<ProxyEntry> {
+    for e in pool {
+        if e.id == id { return .Some(e.clone()) }
+    }
+    .None
+}
+
+/// Replace the userinfo part of a proxy URL with `***` so it can be printed or stored.
+pub fn redact_url(url: str) -> str {
+    let scheme_end = url.find("://") ?? std.u64.MAX
+    if scheme_end == std.u64.MAX { return url.clone() }
+    let after = scheme_end + 3
+    let auth_end = url.find_from("/", after) ?? url.len()
+    let q = url.find_from("?", after) ?? url.len()
+    if q < auth_end { auth_end = q }
+    let h = url.find_from("#", after) ?? url.len()
+    if h < auth_end { auth_end = h }
+    let at = url.find_from("@", after) ?? std.u64.MAX
+    if at == std.u64.MAX || at > auth_end { return url.clone() }
+    let prefix = url[0..after].clone()
+    let host = url[(at + 1)..].clone()
+    "${prefix}***@${host}"
+}
+
+/// Remove proxy credentials from an error string before it is printed or stored.
+pub fn scrub(text: str, proxy_url: str) -> str {
+    if proxy_url.is_empty() { return text.clone() }
+    let safe = redact_url(proxy_url.clone())
+    let redacted = text.replace(proxy_url.clone(), safe.clone())
+    let scheme_end = proxy_url.find("://") ?? std.u64.MAX
+    if scheme_end == std.u64.MAX { return redacted }
+    let after = scheme_end + 3
+    let at = proxy_url.find_from("@", after) ?? std.u64.MAX
+    if at == std.u64.MAX { return redacted }
+    let userinfo = proxy_url[after..at].clone()
+    if userinfo.is_empty() { return redacted }
+    redacted.replace(userinfo, "***")
+}
+
+test "proxy pool lines parse labels, countries, env refs and placeholders" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TK_PROXY", "http://alice:secret@127.0.0.1:8080")
+        let text = "# comment\n\nvn-a|http://127.0.0.1:8001/{session}?s={sticky}|vn|stick-1\nproxy-3|env:TK_PROXY|VN\nsocks-proxy|socks5://127.0.0.1:1080|GB"
+        let pool = parse_pool(text)?
+        assert pool.len() == 3
+        assert pool[0].id == "vn-a" && pool[0].label == "vn-a"
+        assert pool[0].country == "VN" && pool[0].sticky_key == "stick-1"
+        assert pool[0].url_ref == "runtime:vn-a"
+        assert pool[0].url == "http://127.0.0.1:8001/{session}?s={sticky}"
+        assert pool[1].url_ref == "env:TK_PROXY"
+        assert pool[1].url == "http://alice:secret@127.0.0.1:8080"
+        assert pool[2].url.starts_with("socks5://")
+        let resolved = url_for(pool[0].clone(), "sess-9")
+        assert resolved.contains("sess-9") && resolved.contains("stick-1")
+    }
+}
+
+test "malformed proxy entries and missing env refs fail clearly" {
+    provide { std.sys.Env.Test } {
+        let bad = try { parse_pool("x|ftp://127.0.0.1:21|VN\n")?; "" } catch {
+            Error.Malformed { line, message } => "${line}:${message}",
+            Error.MissingEnv { name } => name,
+            Error.NoCompatible { country } => country,
+        }
+        assert bad.starts_with("1:")
+        let missing = try { parse_pool("x|env:TK_MISSING_PX|VN\n")?; "" } catch {
+            Error.MissingEnv { name } => name,
+            Error.Malformed { line, message } => "${line}:${message}",
+            Error.NoCompatible { country } => country,
+        }
+        assert missing == "TK_MISSING_PX"
+    }
+}
+
+test "selection matches country, skips cooldowns and is deterministic" {
+    let pool: Vec<ProxyEntry> = [
+        ProxyEntry { id: "vn-1", label: "vn-1", url: "http://127.0.0.1:8001", country: "VN" },
+        ProxyEntry { id: "vn-2", label: "vn-2", url: "http://127.0.0.1:8002", country: "VN" },
+        ProxyEntry { id: "gb-1", label: "gb-1", url: "http://127.0.0.1:8003", country: "GB" },
+    ]
+    let first = select(pool.clone(), "sess-a", "VN", 100) ?? ProxyEntry {}
+    let again = select(pool.clone(), "sess-a", "VN", 100) ?? ProxyEntry {}
+    assert first.id == again.id
+    assert first.country == "VN"
+    let none = select(pool.clone(), "sess-a", "JP", 100)
+    assert none is .None
+    let cooled = pool.clone()
+    for e in mut cooled {
+        if e.id == first.id { e.blocked_until = 500 }
+    }
+    let second = select(cooled.clone(), "sess-a", "VN", 100) ?? ProxyEntry {}
+    assert second.id != first.id && second.id != "gb-1"
+    assert select(cooled.clone(), "sess-a", "VN", 600) is .Some(_)
+}
+
+test "credentials are redacted from URLs and error text" {
+    let url = "http://alice:secret@127.0.0.1:8080/path"
+    assert redact_url(url.clone()) == "http://***@127.0.0.1:8080/path"
+    let scrubbed = scrub("connect to ${url} failed for alice:secret", url.clone())
+    assert !scrubbed.contains("secret") && !scrubbed.contains("alice:secret")
+    assert scrubbed.contains("127.0.0.1:8080")
+}
+
+/// A loopback fixture: the chosen proxy address from a parsed pool is really dialled, and an
+/// HTTP proxy request in absolute form reaches it over TCP.
+test "a selected proxy carries an HTTP request over loopback" {
+    provide { std.sys.Env.Test, std.sys.Net.Live } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433), 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        std.sys.Env.Test.set("TK_LOOP_PX", "http://alice:secret@127.0.0.1:${port}")
+        let pool = parse_pool("loop-vn|env:TK_LOOP_PX|vn|sticky-a\n")?
+        let chosen = select(pool, "sess-1", "VN", 100) ?? ProxyEntry {}
+        let proxy_url = url_for(chosen.clone(), "sess-1")
+        let parsed = std.url.parse(proxy_url.clone()) catch { std.Malformed { .. } => fail Error.Malformed { line: 0, message: "bad url" } }
+        let pport = parsed.port ?? 0
+        assert pport == port
+        let client = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433), pport), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        let server = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move server)
+        let request = "GET http://example.test/landing HTTP/1.1\r\nHost: example.test\r\n\r\n"
+        let _ = std.sys.Net.send(client, std.bytes.of_str(request.clone()))?
+        let inbox = std.bytes.Bytes.with_capacity(2048)
+        let n = std.sys.Net.recv(server, mut inbox)?
+        let seen = std.text.from_utf8_lossy(std.bytes.Bytes.view_range(inbox, 0, n))
+        assert seen.contains("GET http://example.test/landing HTTP/1.1")
+        assert seen.contains("Host: example.test")
+        let reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+        let _ = std.sys.Net.send(server, std.bytes.of_str(reply))?
+        let back = std.bytes.Bytes.with_capacity(512)
+        let m = std.sys.Net.recv(client, mut back)?
+        let answer = std.text.from_utf8_lossy(std.bytes.Bytes.view_range(back, 0, m))
+        assert answer.starts_with("HTTP/1.1 200 OK")
+        assert chosen.url_ref == "env:TK_LOOP_PX" && !chosen.url_ref.contains("secret")
+    }
+}

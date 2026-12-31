@@ -252,6 +252,27 @@ file the CLI had to decode rather than rows a database could query. The store is
   unexpected live run through the hook. Updated CLI help, `schema.yaml`, generated hook
   constants, README, AGENTS and the docs to drop the flag and dry-run wording.
 
+## Phase 17: proxy pools for crawl (issue #11)
+
+- Added `src/proxy/`: `label|url|country|sticky_key` pool parsing (bare URL lines and `#`
+  comments too), `env:NAME` URL references, `{session}`/`{sticky}` placeholders, validation of
+  http(s)/socks5 URLs before any target request, deterministic country-matched session
+  selection, cooldown filtering and credential redaction/scrubbing.
+- `proxies` rows keep only `url_ref` (`env:NAME` or `runtime:<label>`), country, sticky key,
+  state, `last_used_at` and `blocked_until`; raw URLs and credentials are never stored.
+  `sessions` records bound `proxy_id`, `exit_ip`, country and timezone; visits record
+  `proxy_label`/`ip_geo` and `transport=blood-browser+proxy`.
+- `crawl` gained `--proxy-url` and `--proxy-file`. With a pool it binds one deterministic
+  compatible proxy per session, checks exit geo through that proxy in blood-browser, skips
+  mismatched/unavailable/cooling proxies visibly (no direct fallback, no mid-session rotation),
+  passes `--proxy URL` to landing and all same-host follow-ups, and cools a proxy down on
+  403/429 or proxy transport failure. Direct egress remains the default when no pool is given.
+- Added `traffickit proxies` to list stored proxy labels/states/cooldowns without URLs, plus
+  unit tests for pool parsing/validation, country matching, sticky selection, redaction,
+  store persistence/cooldowns and a loopback TCP proxy integration test.
+- Updated `schema.yaml` (`trafficCrawl` proxy props, `proxiesList`, `crawlPlan` constraints),
+  `src/generated/tools.blood`, README and docs.
+
 ## Still open
 
 - Wire the custom ClientHello, HTTP/2 preface and HPACK blocks into a real socket transport

@@ -448,13 +448,86 @@ pub fn mark_visit(plan_id: str, n: u64, state: str, http_status: u64, note: str,
         [sql.text(state.clone()), sql.int(http_status.to_i64()), sql.text(note.clone()), sql.text(http_version.clone()), sql.text(transport.clone()), sql.text(proxy_label.clone()), sql.text(ip_geo.clone()), sql.text(plan_id.clone()), sql.int(n.to_i64())])?
 }
 
-/// Create the session row if it does not exist and refresh its last-seen time.
-pub fn ensure_session(plan_id: str, session_id: str, visitor: str, fingerprint_id: str, profile_id: str, country: str, timezone: str, now: i64)
+/// Create the session row if it does not exist and refresh its last-seen time. The first
+/// crawl of a session binds its proxy id, exit IP and observed geo; later visits keep that row.
+pub fn ensure_session(plan_id: str, session_id: str, visitor: str, fingerprint_id: str, profile_id: str,
+                      proxy_id: str, exit_ip: str, country: str, timezone: str, now: i64)
     needs { sql.Db } fails { sql.Error } {
     ensure_schema()?
-    let _ = sql.exec("INSERT OR IGNORE INTO sessions (id, plan_id, visitor, fingerprint_id, profile_id, country, timezone, state, created_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
-        [sql.text(session_id.clone()), sql.text(plan_id.clone()), sql.text(visitor.clone()), sql.text(fingerprint_id.clone()), sql.text(profile_id.clone()), sql.text(country.clone()), sql.text(timezone.clone()), sql.int(now), sql.int(now)])?
+    let _ = sql.exec("INSERT OR IGNORE INTO sessions (id, plan_id, visitor, fingerprint_id, profile_id, proxy_id, exit_ip, country, timezone, state, created_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+        [sql.text(session_id.clone()), sql.text(plan_id.clone()), sql.text(visitor.clone()), sql.text(fingerprint_id.clone()),
+         sql.text(profile_id.clone()), sql.text(proxy_id.clone()), sql.text(exit_ip.clone()), sql.text(country.clone()),
+         sql.text(timezone.clone()), sql.int(now), sql.int(now)])?
     let _ = sql.exec("UPDATE sessions SET last_at = ? WHERE id = ?", [sql.int(now), sql.text(session_id.clone())])?
+}
+
+/// The proxy id already bound to a session, if any.
+pub fn session_proxy_id(session_id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let found = sql.scalar_opt<str>("SELECT proxy_id FROM sessions WHERE id = ?", [sql.text(session_id.clone())])?
+    match found {
+        .Some(id) if !id.is_empty() => .Some(id),
+        _ => .None,
+    }
+}
+
+/// Store proxy metadata. A raw URL is never passed here; only `url_ref` and labels are kept.
+/// Existing health state is preserved so a cooldown survives the next run's pool refresh.
+pub fn save_proxies(entries: Vec<traffickit.proxy.ProxyEntry>) needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    for e in entries {
+        let existing = sql.query_opt<ProxyRow>("SELECT * FROM proxies WHERE id = ?", [sql.text(e.id.clone())])?
+        if existing is .Some(_) {
+            let _ = sql.exec("UPDATE proxies SET label = ?, url_ref = ?, country = ?, sticky_key = ? WHERE id = ?",
+                [sql.text(e.label.clone()), sql.text(e.url_ref.clone()), sql.text(e.country.clone()), sql.text(e.sticky_key.clone()), sql.text(e.id.clone())])?
+        } else {
+            let _ = sql.exec("INSERT INTO proxies (id, label, url_ref, country, sticky_key, state, last_used_at, blocked_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [sql.text(e.id.clone()), sql.text(e.label.clone()), sql.text(e.url_ref.clone()), sql.text(e.country.clone()),
+                 sql.text(e.sticky_key.clone()), sql.text(e.state.clone()), sql.int(e.last_used_at), sql.int(e.blocked_until)])?
+        }
+    }
+}
+
+/// Read all stored proxy metadata, without any raw URL or credential.
+pub fn load_proxies() -> Vec<ProxyRow> needs { sql.Db } fails { sql.Error } {
+    ensure_schema()?
+    let rows = sql.query_as<ProxyRow>("SELECT * FROM proxies ORDER BY id", [])?
+    rows
+}
+
+/// Refresh runtime pool entries with the health state saved in SQLite.
+pub fn refresh_proxy_states(entries: Vec<traffickit.proxy.ProxyEntry>) -> Vec<traffickit.proxy.ProxyEntry>
+    needs { sql.Db } fails { sql.Error } {
+    let rows = load_proxies()?
+    let out: Vec<traffickit.proxy.ProxyEntry> = []
+    for e in entries {
+        let entry = e.clone()
+        for r in rows.clone() {
+            if r.id == e.id {
+                entry.state = r.state.clone()
+                entry.last_used_at = r.last_used_at
+                entry.blocked_until = r.blocked_until
+            }
+        }
+        out.push(entry)
+    }
+    out
+}
+
+/// Record that a proxy was just used and clear an expired cooldown.
+pub fn mark_proxy_used(id: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    if id.is_empty() { return }
+    ensure_schema()?
+    let _ = sql.exec("UPDATE proxies SET last_used_at = ?, state = 'active', blocked_until = 0 WHERE id = ?",
+        [sql.int(now), sql.text(id.clone())])?
+}
+
+/// Cool a proxy down after a block, rate limit or proxy transport failure.
+pub fn mark_proxy_blocked(id: str, state: str, blocked_until: i64, now: i64) needs { sql.Db } fails { sql.Error } {
+    if id.is_empty() { return }
+    ensure_schema()?
+    let _ = sql.exec("UPDATE proxies SET state = ?, blocked_until = ?, last_used_at = ? WHERE id = ?",
+        [sql.text(state.clone()), sql.int(blocked_until), sql.int(now), sql.text(id.clone())])?
 }
 
 /// Store or replace one cookie for a session and target host (never sent to other hosts).
@@ -502,6 +575,7 @@ pub fn table_count(table: str) -> u64 needs { sql.Db } fails { sql.Error } {
         } else if table == "sessions" { "SELECT count(*) FROM sessions"
         } else if table == "cookies" { "SELECT count(*) FROM cookies"
         } else if table == "session_events" { "SELECT count(*) FROM session_events"
+        } else if table == "proxies" { "SELECT count(*) FROM proxies"
         } else { "SELECT 0" }
     (sql.scalar<i64>(sql_text, [])?).to_u64()
 }
@@ -582,6 +656,35 @@ test "a plan saves and loads with visits, pages, referrers and profiles" {
         assert state == "ok"
         let status = sql.scalar<i64>("SELECT http_status FROM visits WHERE plan_id = ? AND n = ?", [sql.text(plan.id.clone()), sql.int(1)])?
         assert status == 200
+    }
+}
+
+test "proxy metadata saves without URLs and cooldowns persist across pool refreshes" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let pool: Vec<traffickit.proxy.ProxyEntry> = [
+            traffickit.proxy.ProxyEntry { id: "vn-a", label: "vn-a", url: "http://alice:secret@127.0.0.1:8080", url_ref: "runtime:vn-a", country: "VN", sticky_key: "s-1" },
+            traffickit.proxy.ProxyEntry { id: "gb-a", label: "gb-a", url: "socks5://127.0.0.1:1080", url_ref: "runtime:gb-a", country: "GB" },
+        ]
+        traffickit.store.save_proxies(pool.clone())?
+        assert traffickit.store.table_count("proxies")? == 2
+        let rows = traffickit.store.load_proxies()?
+        assert rows.len() == 2
+        assert rows[0].id == "gb-a" && rows[0].url_ref == "runtime:gb-a"
+        assert rows[1].id == "vn-a" && rows[1].sticky_key == "s-1"
+        let raw = sql.scalar<str>("SELECT url_ref FROM proxies WHERE id = ?", [sql.text("vn-a")])?
+        assert raw == "runtime:vn-a" && !raw.contains("secret") && !raw.contains("alice")
+        traffickit.store.mark_proxy_used("vn-a", 1000)?
+        traffickit.store.mark_proxy_blocked("vn-a", "rate_limited", 4600, 1000)?
+        let refreshed = traffickit.store.refresh_proxy_states(pool.clone())?
+        assert refreshed[0].state == "rate_limited" && refreshed[0].blocked_until == 4600
+        assert refreshed[0].last_used_at == 1000
+        assert refreshed[1].blocked_until == 0
+        traffickit.store.ensure_session("plan-1", "sess-1", "v-1", "fp-1", "uap-1", "vn-a", "203.0.113.9", "VN", "Asia/Ho_Chi_Minh", 1000)?
+        assert traffickit.store.session_proxy_id("sess-1")? is .Some(_)
+        let bound = traffickit.store.session_proxy_id("sess-1")? ?? ""
+        assert bound == "vn-a"
+        let exit_ip = sql.scalar<str>("SELECT exit_ip FROM sessions WHERE id = ?", [sql.text("sess-1")])?
+        assert exit_ip == "203.0.113.9"
     }
 }
 

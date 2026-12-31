@@ -23,7 +23,8 @@ targets and header rules the Blood code mirrors. State lives in the SQLite file
 
 - Blood-only monorepo on Blood 0.0.26; `blood test --engine vm` passes 50 of 52 tests (2 need native host effects).
 - Fingerprint store, plan builder, live crawl in blood-browser with page JavaScript running, session and cookie storage, and PDD plans are in place.
-- Open items: HPACK wire proof (issue #1), proxy CONNECT support (blocked on Blood), and a public ClientHello hook.
+- Proxy pools: `crawl --proxy-url URL` or `--proxy-file FILE` assigns one deterministic, country-matched sticky proxy per session, checks exit geo through that proxy, stores only `url_ref` metadata (never credentials), and cools a proxy down on 403/429 or proxy transport errors. Without a proxy configured the crawl stays direct.
+- Open items: HPACK wire proof (issue #1), proxy CONNECT support in TrafficKit's own Blood HTTP/2 client (crawl delegates proxying to blood-browser), and a public ClientHello hook.
 - Target-site references and live-run data were removed; `data/traffickit.db` is now ignored and the workflow commits only fingerprint data.
 - History was rewritten to remove the old database and target-site data. To publish, re-add the remote and force-push.
 
@@ -105,7 +106,8 @@ flowchart LR
 | Area | Blood module | What it does |
 |---|---|---|
 | Fingerprints | `src/fingerprint` | curl_cffi-derived templates, 16-country table, `synth`, `decode_store`/`encode_store` (JSON import/export), `filter`, `count_by`, `merged`, `pick` |
-| Store | `src/store` | SQLite store (`data/traffickit.db`) via `sql.Row` Blood structs: tables `fingerprints`, `profiles`, `plans`, `pages`, `referrers`, `visits`, `runs`; save/load fingerprints and plans, mark visits, record runs |
+| Store | `src/store` | SQLite store (`data/traffickit.db`) via `sql.Row` Blood structs: tables `fingerprints`, `profiles`, `plans`, `pages`, `referrers`, `visits`, `sessions`, `cookies`, `session_events`, `proxies`, `runs`; save/load fingerprints and plans, proxy metadata/cooldowns, mark visits, record runs |
+| Proxy | `src/proxy` | Proxy-file parsing (`label|url|country|sticky_key`), `env:NAME` URL refs, `{session}`/`{sticky}` placeholders, validation, deterministic country-matched selection, cooldown filtering and credential redaction |
 | UAP | `src/profile` | Derives per-visitor variation: screen, memory, threads, canvas noise, WebGL, dwell, scroll, session length, bounce |
 | TLS | `src/tls` | Browser TLS profiles (chrome154, chrome152_macos, chrome131_android, edge101, safari270, safari270_ios, firefox160), ClientHello builder, JA3 and JA4-style digests |
 | HTTP/2 | `src/h2` | Client preface, SETTINGS, WINDOW_UPDATE, frames, RFC 7541 tables, policy-aware HPACK encoder (Chromium, Gecko, WebKit, nghttp2/curl_cffi) and h2e1 fingerprint |
@@ -116,7 +118,7 @@ flowchart LR
 | Traffic | `src/traffic` | `build_plan`, `summarize` |
 | Random | `src/rng` | BLAKE3 keyed derivation, ranges, indexes, hex |
 | Tags | `src/tags` | Opens your own page in blood-browser as itself and lists the tags that fire; analytics hits are dropped |
-| Browser | `src/browser` | Opens planned visits in blood-browser with the planned user agent, referrer, cookies and viewport so page JavaScript runs; reads rendered links and cookies |
+| Browser | `src/browser` | Opens planned visits in blood-browser with the planned user agent, referrer, cookies, viewport and optional `--proxy`, so page JavaScript runs; reads rendered links, cookies and proxy exit geo |
 | App | `src/app` | CLI commands, SQLite-backed store, file and URL merge, plan save (optional JSON export), browser crawl by plan id or `latest` |
 | Schema | `schema.yaml`, `src/generated/tools.blood` | Tables, MCP tools, hooks, actions |
 
@@ -165,6 +167,11 @@ wrapper finds them, the same way CyberGTM's does:
 .\traffickit.exe crawl latest
 .\traffickit.exe crawl latest --limit 5
 .\traffickit.exe crawl latest --db data/other.db --profiles 20 --per-hours 24
+# proxy pool: one URL, or a file of label|url|country|sticky_key lines
+.\traffickit.exe crawl latest --proxy-url "env:TK_PROXY" --limit 5
+.\traffickit.exe crawl latest --proxy-file data/proxies.txt --limit 5
+# inspect stored proxy labels, countries and cooldowns (no URLs or credentials shown)
+.\traffickit.exe proxies
 .\traffickit.exe visit https://becomeafish.com/   # one real visit, shown in Analytics as traffickit / test
 .\traffickit.exe tags https://cyber.cheatingkit.com/   # exits 0 only when every tag the page asked for started
 # or by plan id, e.g. plan-3-1798624529

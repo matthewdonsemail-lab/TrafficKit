@@ -32,18 +32,30 @@ It is a Blood monorepo laid out like REPOS/CyberGTM (one folder per area, dotted
    (no `utm_*`), and a start time spread over `--hours` with keyed BLAKE3 jitter. Every visit
    is written to the `visits` table.
 5. **`crawl` sends the visits.** For each visit it:
-   - checks the machine's exit IP country against the plan country and stops before any
-     request if they differ;
+   - loads an optional proxy pool from `--proxy-url URL` and/or `--proxy-file FILE`
+     (`label|url|country|sticky_key`, blank lines and `#` comments ignored; `url` may be an
+     `env:NAME` reference and may contain `{session}`/`{sticky}` placeholders). Every entry is
+     validated before any target request; raw URLs and credentials stay in memory or the
+     environment and are never written to SQLite, stdout or logs;
+   - without a pool, checks the machine's exit IP country against the plan country and stops
+     before any request if they differ;
+   - with a pool, binds one deterministic country-compatible proxy to the session on first
+     use (reusing `sessions.proxy_id` on later visits), checks exit geo through that proxy via
+     blood-browser, and skips the visit visibly on country mismatch, a cooling-down proxy or
+     an unavailable proxy — there is no silent direct fallback and no mid-session rotation;
    - opens the landing page in blood-browser with the profile's user agent, `Accept-Language`,
-     viewport and `Sec-CH-UA*` client hints, the Google search `Referer`, and the session's
-     stored cookies;
+     viewport and `Sec-CH-UA*` client hints, the Google search `Referer`, the session's stored
+     cookies, and `--proxy URL` when a proxy is bound;
    - lets the page's JavaScript run, so its analytics tags fire as for a normal visitor;
    - waits the planned dwell time;
    - if the plan gives the visit more than one page, opens up to `pages_in_session - 1`
      same-host links taken from the rendered page, each with the previous page as `Referer`,
-     the same cookies, and the planned scroll time as a wait between pages;
-   - saves cookies and session events, and marks the visit in SQLite;
-   - stops the whole run on the first 403 or 429.
+     the same cookies, the same session proxy, and the planned scroll time as a wait between
+     pages;
+   - saves cookies, session events, `proxy_id`/`exit_ip`, visit `proxy_label`/`ip_geo` and
+     proxy `last_used_at`/`blocked_until` in SQLite;
+   - stops the whole run on the first 403 or 429, marking the session and its proxy cooling
+     down so later runs skip that proxy.
    Visits start `--per-hours * 3600 / --profiles` seconds apart (60 an hour unless set); the
    cap holds within one run, not across runs started side by side.
 6. **`visit` and `tags` are separate.** `visit` opens one of your pages once, as blood-browser
@@ -62,7 +74,13 @@ It is a Blood monorepo laid out like REPOS/CyberGTM (one folder per area, dotted
   performed. The visit note says `(planned, not performed)`.
 - The custom TLS ClientHello and HTTP/2/HPACK encoder in `src/tls` and `src/h2` are not used on
   the wire; blood-browser's own TLS and HTTP/2 are.
-- No proxy is used. The visits leave from the machine's own IP address.
+- Default egress is direct (the machine's own IP) unless `--proxy-url` or `--proxy-file` is
+  given. A configured pool never silently falls back to direct: a visit with no compatible,
+  available proxy is skipped and recorded as an error. Proxy rotation happens only between
+  sessions (a session stays bound to its chosen proxy), and a blocked proxy is cooled down
+  rather than replaced mid-session.
+- Proxy credentials are never stored or printed; `proxies.url_ref` keeps only `env:NAME` or
+  `runtime:<label>` metadata, and `traffickit proxies` lists labels/states without URLs.
 - Follow-up links are not checked against `robots.txt`; only `plan` filters pages by it.
 
 ## What is built today
@@ -78,7 +96,8 @@ It is a Blood monorepo laid out like REPOS/CyberGTM (one folder per area, dotted
 | Google search referrer (no UTM on the landing) | Works, covered by tests |
 | Keyed BLAKE3 pacing over hours | Works, covered by tests |
 | Plan build and summary | Works, run from the CLI |
-| Crawl | Works in blood-browser: page JavaScript runs, cookies per session, dwell wait, same-host follow-up pages, stop on 403/429, exit-IP geo check |
+| Crawl | Works in blood-browser: page JavaScript runs, cookies per session, dwell wait, same-host follow-up pages, stop on 403/429, per-session proxy assignment and exit-IP geo check |
+| Proxy pools | Works: pool parsing/validation/env refs, sticky deterministic country matching, per-proxy cooling, metadata-only storage; loopback proxy integration test |
 | Behaviour timeline (cursor, wheel, typing) | Planned and stored; not performed |
 | GitHub Actions fingerprint refresh | Workflow written; refreshes the store on GitHub |
 | MCP server transport | Tools defined in `schema.yaml`; no stdio server built |
