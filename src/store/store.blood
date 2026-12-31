@@ -458,6 +458,12 @@ pub fn ensure_session(plan_id: str, session_id: str, visitor: str, fingerprint_i
         [sql.text(session_id.clone()), sql.text(plan_id.clone()), sql.text(visitor.clone()), sql.text(fingerprint_id.clone()),
          sql.text(profile_id.clone()), sql.text(proxy_id.clone()), sql.text(exit_ip.clone()), sql.text(country.clone()),
          sql.text(timezone.clone()), sql.int(now), sql.int(now)])?
+    // Bind once: a session that already carries a proxy keeps it, and a row left empty by an
+    // earlier direct run takes this run's binding and observed geo without overwriting one.
+    if !proxy_id.is_empty() {
+        let _ = sql.exec("UPDATE sessions SET proxy_id = ?, exit_ip = ?, country = ?, timezone = ? WHERE id = ? AND (proxy_id IS NULL OR proxy_id = '')",
+            [sql.text(proxy_id.clone()), sql.text(exit_ip.clone()), sql.text(country.clone()), sql.text(timezone.clone()), sql.text(session_id.clone())])?
+    }
     let _ = sql.exec("UPDATE sessions SET last_at = ? WHERE id = ?", [sql.int(now), sql.text(session_id.clone())])?
 }
 
@@ -685,6 +691,18 @@ test "proxy metadata saves without URLs and cooldowns persist across pool refres
         assert bound == "vn-a"
         let exit_ip = sql.scalar<str>("SELECT exit_ip FROM sessions WHERE id = ?", [sql.text("sess-1")])?
         assert exit_ip == "203.0.113.9"
+        // A session row left empty by an earlier direct run takes the binding without dropping
+        // one that is already bound.
+        traffickit.store.ensure_session("plan-1", "sess-2", "v-2", "fp-2", "uap-2", "", "198.51.100.7", "VN", "Asia/Ho_Chi_Minh", 1000)?
+        assert traffickit.store.session_proxy_id("sess-2")? is .None
+        traffickit.store.ensure_session("plan-1", "sess-2", "v-2", "fp-2", "uap-2", "gb-a", "198.51.100.9", "GB", "Europe/London", 2000)?
+        let rebound = traffickit.store.session_proxy_id("sess-2")? ?? ""
+        assert rebound == "gb-a"
+        let geo = sql.scalar<str>("SELECT country FROM sessions WHERE id = ?", [sql.text("sess-2")])?
+        assert geo == "GB"
+        traffickit.store.ensure_session("plan-1", "sess-1", "v-1", "fp-1", "uap-1", "gb-a", "203.0.113.9", "GB", "Europe/London", 3000)?
+        let kept = traffickit.store.session_proxy_id("sess-1")? ?? ""
+        assert kept == "vn-a"
     }
 }
 

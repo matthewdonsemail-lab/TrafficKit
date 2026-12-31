@@ -6,7 +6,7 @@ namespace traffickit.proxy
 /// True for an HTTP(S) or SOCKS5 proxy URL with a host and a port.
 pub fn valid_url(raw: str) -> bool {
     let parsed = std.url.parse(raw.clone()) catch { std.Malformed { .. } => return false }
-    if parsed.scheme != "http" && parsed.scheme != "https" && parsed.scheme != "socks5" && parsed.scheme != "socks5h" {
+    if parsed.scheme != "http" && parsed.scheme != "https" && parsed.scheme != "socks5" {
         return false
     }
     if parsed.host.is_empty() {
@@ -63,6 +63,9 @@ priv fn parse_one(line: str, line_no: u64, index: u64) -> Option<ProxyEntry>
         fail Error.Malformed { line: line_no, message: "proxy URL cannot be empty" }
     }
     let url = resolve_ref(raw_url.clone(), line_no)?
+    if url.contains("{sticky}") && sticky.is_empty() {
+        fail Error.Malformed { line: line_no, message: "{sticky} placeholder needs a sticky_key on the entry" }
+    }
     let sample = url.replace("{session}", "session").replace("{sticky}", "sticky")
     if !valid_url(sample) {
         fail Error.Malformed { line: line_no, message: "proxy URL must be http(s) or socks5 with a host and port" }
@@ -160,7 +163,8 @@ pub fn available(entry: ProxyEntry, now: i64) -> bool {
 
 /// True when the entry's declared country fits the visit's country.
 pub fn country_matches(entry: ProxyEntry, country: str) -> bool {
-    entry.country.is_empty() || country.is_empty() || entry.country == country
+    if entry.country.is_empty() || country.is_empty() { return true }
+    std.text.ascii_upper_str(entry.country.clone()) == std.text.ascii_upper_str(country.clone())
 }
 
 /// Deterministically pick one available, country-compatible proxy for a session.
@@ -248,6 +252,15 @@ test "malformed proxy entries and missing env refs fail clearly" {
             Error.NoCompatible { country } => country,
         }
         assert missing == "TK_MISSING_PX"
+        let sticky = try { parse_pool("x|http://127.0.0.1:8001/{sticky}|VN\n")?; "" } catch {
+            Error.Malformed { line, message } => "${line}:${message}",
+            Error.MissingEnv { name } => name,
+            Error.NoCompatible { country } => country,
+        }
+        assert sticky.starts_with("1:")
+        let with_key = parse_pool("x|http://127.0.0.1:8001/{sticky}|VN|sk-9\n")?
+        assert with_key.len() == 1
+        assert url_for(with_key[0].clone(), "s-1").contains("sk-9")
     }
 }
 
@@ -261,6 +274,8 @@ test "selection matches country, skips cooldowns and is deterministic" {
     let again = select(pool.clone(), "sess-a", "VN", 100) ?? ProxyEntry {}
     assert first.id == again.id
     assert first.country == "VN"
+    let lower = select(pool.clone(), "sess-a", "vn", 100) ?? ProxyEntry {}
+    assert lower.id == first.id
     let none = select(pool.clone(), "sess-a", "JP", 100)
     assert none is .None
     let cooled = pool.clone()
@@ -298,13 +313,15 @@ test "a selected proxy carries an HTTP request over loopback" {
         defer std.sys.Net.close_quiet(move client)
         let server = std.sys.Net.accept(listener)?
         defer std.sys.Net.close_quiet(move server)
-        let request = "GET http://example.test/landing HTTP/1.1\r\nHost: example.test\r\n\r\n"
+        let request = "GET http://example.test/landing HTTP/1.1\r\nHost: example.test\r\nCookie: sess=1\r\nReferer: https://www.google.com/\r\n\r\n"
         let _ = std.sys.Net.send(client, std.bytes.of_str(request.clone()))?
         let inbox = std.bytes.Bytes.with_capacity(2048)
         let n = std.sys.Net.recv(server, mut inbox)?
         let seen = std.text.from_utf8_lossy(std.bytes.Bytes.view_range(inbox, 0, n))
         assert seen.contains("GET http://example.test/landing HTTP/1.1")
         assert seen.contains("Host: example.test")
+        assert seen.contains("Cookie: sess=1")
+        assert seen.contains("Referer: https://www.google.com/")
         let reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
         let _ = std.sys.Net.send(server, std.bytes.of_str(reply))?
         let back = std.bytes.Bytes.with_capacity(512)

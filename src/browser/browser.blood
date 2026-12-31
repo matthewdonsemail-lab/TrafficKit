@@ -119,11 +119,12 @@ pub fn load(url: str, fp: traffickit.fingerprint.Fingerprint, uap: traffickit.pr
     parse_answer(output.stdout)
 }
 
-/// Ask ipinfo.io for the exit IP, country and timezone as seen through `proxy_url`. Returns
-/// empty fields when the browser or proxy cannot answer, so the caller can reject the session.
-pub fn proxy_geo(proxy_url: str) -> traffickit.http.GeoInfo
+/// Ask ipinfo.io for the exit IP, country and timezone as seen through `proxy_url`.
+/// `.None` when the browser or the proxy could not answer at all, so the caller can cool the
+/// proxy down and skip the visit; `.Some(gi)` carries whatever geo the proxy did answer with.
+pub fn proxy_geo(proxy_url: str) -> Option<traffickit.http.GeoInfo>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if proxy_url.is_empty() { return traffickit.http.GeoInfo {} }
+    if proxy_url.is_empty() { return .None }
     let command = std.sys.command(traffickit.tags.browser_path())
     command.args = [
         "eval", "--json", "--script", "document.body.innerText",
@@ -132,15 +133,16 @@ pub fn proxy_geo(proxy_url: str) -> traffickit.http.GeoInfo
     ]
     command.timeout_ns = 35_000 * 1_000_000
     let output = try { std.sys.Process.run_status(command)? } catch {
-        std.sys.IoError { .. } => return traffickit.http.GeoInfo {},
+        std.sys.IoError { .. } => return .None,
     }
     let answer = std.json.decode<Envelope>(output.stdout) catch {
-        std.json.Bad => return traffickit.http.GeoInfo {},
+        std.json.Bad => return .None,
     }
-    if answer.error is .Some(_) { return traffickit.http.GeoInfo {} }
-    std.json.decode<traffickit.http.GeoInfo>(answer.data.clone()) catch {
-        std.json.Bad => traffickit.http.GeoInfo {},
+    if answer.error is .Some(_) { return .None }
+    let gi = std.json.decode<traffickit.http.GeoInfo>(answer.data.clone()) catch {
+        std.json.Bad => return .None,
     }
+    .Some(gi)
 }
 
 priv fn host_matches(domain: str, host: str) -> bool {
@@ -189,6 +191,16 @@ test "crawl browser args replay the planned profile, referrer and cookies" {
     let px = proxied.find_index({ a => a == "--proxy" }) ?? 0
     assert proxied[px + 1] == "socks5://127.0.0.1:1080"
     assert proxied[proxied.len() - 1] == "https://example.com/page"
+    let proxied_full = eval_args("https://example.com/page", fp.clone(), uap.clone(), "https://www.google.com/search?q=x", "a=1; b=2", "jar.json", "socks5://127.0.0.1:1080")
+    let ppx = proxied_full.find_index({ a => a == "--proxy" }) ?? 0
+    assert proxied_full[ppx + 1] == "socks5://127.0.0.1:1080"
+    let pua = proxied_full.find_index({ a => a == "--user-agent" }) ?? 0
+    assert proxied_full[pua + 1] == uap.user_agent
+    let pref = proxied_full.find_index({ a => a == "Referer: https://www.google.com/search?q=x" }) ?? 0
+    assert pref > 0
+    assert proxied_full.contains("a=1") && proxied_full.contains("b=2")
+    assert proxied_full.contains("--cookie-jar")
+    assert proxied_full[proxied_full.len() - 1] == "https://example.com/page"
     let ua_at = args.find_index({ a => a == "--user-agent" }) ?? 0
     assert args[ua_at + 1] == uap.user_agent
     let ref_at = args.find_index({ a => a == "Referer: https://www.google.com/search?q=x" }) ?? 0
