@@ -360,6 +360,112 @@ test "stored rows build a pool from env refs and skip rows without one" {
     }
 }
 
+priv fn tc_field(user: str, name: str) -> str {
+    let at = user.find(name) ?? std.u64.MAX
+    if at == std.u64.MAX { return "" }
+    let from = at + name.len()
+    let rest = user[from..].clone()
+    let cut = rest.find("-") ?? rest.len()
+    rest[0..cut].clone()
+}
+
+/// Convert one 2Captcha-style proxy export line into a pool entry. Recognised shapes:
+/// `scheme://user:pass@host:port` (the dashboard URL), `host:port:user:pass` (vendor style) and
+/// `ip:port` (whitelist, no auth). The username's `region-<cc>` tag becomes the country.
+priv fn tc_entry(line: str, line_no: u64) -> Option<ProxyEntry> fails { Error } {
+    let trimmed = line.trim().clone()
+    if trimmed.is_empty() || trimmed.starts_with("#") { return .None }
+    let url = "".clone()
+    let user = "".clone()
+    if trimmed.contains("://") {
+        let at = trimmed.find("://") ?? 0
+        let scheme = trimmed[0..at].clone()
+        let rest = trimmed[(at + 3)..].clone()
+        let auth_end = rest.find("@") ?? std.u64.MAX
+        let hostport = if auth_end == std.u64.MAX { rest.clone() } else { rest[(auth_end + 1)..].clone() }
+        if auth_end != std.u64.MAX {
+            let userinfo = rest[0..auth_end].clone()
+            let uat = userinfo.find(":") ?? std.u64.MAX
+            user = if uat == std.u64.MAX { userinfo.clone() } else { userinfo[0..uat].clone() }
+        }
+        url = "${scheme}://${hostport}".clone()
+        if auth_end != std.u64.MAX {
+            url = "${scheme}://${rest[0..auth_end].clone()}@${hostport}".clone()
+        }
+    } else {
+        let parts = std.text.split(trimmed.clone(), ":")
+        if parts.len() == 4 {
+            url = "http://${parts[2]}:${parts[3]}@${parts[0]}:${parts[1]}".clone()
+            user = parts[2].clone()
+        } else if parts.len() == 2 {
+            url = "http://${parts[0]}:${parts[1]}".clone()
+        } else {
+            fail Error.Malformed { line: line_no, message: "not a proxy URL, host:port:user:pass or ip:port line" }
+        }
+    }
+    if !valid_url(url.clone()) {
+        fail Error.Malformed { line: line_no, message: "proxy URL must be http(s) or socks5 with a host and port" }
+    }
+    let country = std.text.ascii_upper_str(tc_field(user.clone(), "region-"))
+    let city = tc_field(user.clone(), "city-")
+    let label = if city.is_empty() { host_label(url.clone()) } else { "tc-${city}" }
+    .Some(ProxyEntry {
+        id: label.clone(),
+        label: label.clone(),
+        url: url.clone(),
+        url_ref: "runtime:${label}".clone(),
+        country: country,
+        sticky_key: "",
+        state: "active",
+        last_used_at: 0,
+        blocked_until: 0,
+    })
+}
+
+priv fn host_label(url: str) -> str {
+    let at = url.find("://") ?? std.u64.MAX
+    if at == std.u64.MAX { return "tc-px".clone() }
+    let rest = url[(at + 3)..].clone()
+    let auth_end = rest.find("@") ?? std.u64.MAX
+    let hostport = if auth_end == std.u64.MAX { rest.clone() } else { rest[(auth_end + 1)..].clone() }
+    let slash = hostport.find("/") ?? hostport.len()
+    let host = hostport[0..slash].clone()
+    let colon = host.find(":") ?? host.len()
+    let name = host[0..colon].clone()
+    if name.is_empty() { "tc-px".clone() } else { name.clone() }
+}
+
+/// Convert a 2Captcha proxy export (one proxy per line) into pool entries. The dashboard URL,
+/// vendor-style `host:port:user:pass` and whitelist `ip:port` lines are all read.
+pub fn import_2captcha(text: str) -> Vec<ProxyEntry> needs { std.sys.Env } fails { Error } {
+    let out: Vec<ProxyEntry> = []
+    let line_no: u64 = 0
+    for line in std.text.split(text.clone(), "\n") {
+        line_no += 1
+        match tc_entry(line, line_no)? {
+            .Some(entry) => append_unique(mut out, entry.clone()),
+            .None => (),
+        }
+    }
+    out
+}
+
+test "a 2captcha export converts to pool entries with country tags" {
+    provide { std.sys.Env.Test } {
+    let text = "# dash\nhttp://alice-zone-custom-region-ie-st-connacht-city-galway-session-9f2k1-sessTime-120:secret@eu.proxy.2captcha.com:2334\nsocks5://bob-zone-custom-region-vn-city-hanoi-session-x1-sessTime-30:hunter2@ap.proxy.2captcha.com:2333\neu.proxy.2captcha.com:2334:ACCOUNTNAME:PASSWORD\n192.0.2.103:24008\n"
+    let pool = traffickit.proxy.import_2captcha(text)?
+    assert pool.len() == 4
+    assert pool[0].country == "IE" && pool[0].label == "tc-galway"
+    assert pool[0].url.starts_with("http://alice-zone") && pool[0].url.contains("secret@eu.proxy.2captcha.com:2334")
+    assert pool[1].country == "VN" && pool[1].url.starts_with("socks5://bob-zone")
+    assert pool[2].url == "http://ACCOUNTNAME:PASSWORD@eu.proxy.2captcha.com:2334"
+    assert pool[3].url == "http://192.0.2.103:24008" && pool[3].country.is_empty()
+    let ie_only: Vec<traffickit.proxy.ProxyEntry> = [pool[0].clone()]
+    let pick = traffickit.proxy.select(ie_only.clone(), "s-1", "ie", 0) ?? traffickit.proxy.ProxyEntry {}
+    assert pick.id == pool[0].id
+    }
+}
+
 /// A loopback fixture: the chosen proxy address from a parsed pool is really dialled, and an
 /// HTTP proxy request in absolute form reaches it over TCP.
 test "a selected proxy carries an HTTP request over loopback" {

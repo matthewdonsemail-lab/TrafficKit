@@ -294,6 +294,42 @@ fn crawl_alone(plan: str, proxy_url: str, proxy_file: str, limit: u64, profiles:
     0
 }
 
+fn do_proxies_import(file: str, provider: str, out: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if provider != "2captcha" {
+        say("unknown provider ${provider}; only 2captcha")?
+        return 1
+    }
+    if out.is_empty() {
+        say("refusing to print proxy credentials; pass --out FILE")?
+        return 1
+    }
+    let text = read_text(file.clone())?
+    let entries = try { traffickit.proxy.import_2captcha(text.clone())? } catch {
+        traffickit.proxy.Error.Malformed { line, message } => {
+            say("invalid proxy entry on line ${line}: ${message}")?
+            return 1
+        },
+        traffickit.proxy.Error.MissingEnv { name } => {
+            say("proxy URL environment variable ${name} is not set")?
+            return 1
+        },
+        traffickit.proxy.Error.NoCompatible { country } => {
+            say("no proxy fits country ${country}")?
+            return 1
+        },
+    }
+    let lines: Vec<str> = []
+    for e in entries {
+        lines.push("${e.id}|${e.url}|${e.country}|${e.sticky_key}")
+    }
+    let body = std.text.join(lines, "\n").clone()
+    body.push("\n")
+    std.sys.write_text(out.clone(), body.clone())?
+    say("converted ${entries.len()} proxies to ${out}")?
+    0
+}
+
 fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, profiles: u64, per_hours: u64, db: str)
     needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client, http.HostLookup }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error, http.ClientError } {
@@ -678,6 +714,7 @@ fn db_path(cmd: Cmd) -> Option<str> {
         .Plan { db, .. } => .Some(db.clone()),
         .Crawl { db, .. } => .Some(db.clone()),
         .Proxies { db, .. } => .Some(db.clone()),
+        .ProxiesImport { .. } => .None,
         .Tls { .. } | .Pages { .. } | .Tags { .. } | .Visit { .. } | .Version => .None,
     }
 }
@@ -694,6 +731,7 @@ fn run(cmd: Cmd) -> u8
         .Plan { target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief, db } => { do_plan(target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief, db)?; 0 },
         .Crawl { plan, proxy_url, proxy_file, limit, profiles, per_hours, db } => crawl_alone(plan, proxy_url, proxy_file, limit, profiles, per_hours, db)?,
         .Proxies { file, db } => do_proxies(file, db)?,
+        .ProxiesImport { file, provider, out } => { do_proxies_import(file, provider, out)?; 0 },
         .Tags { url, json, test_port } => do_tags(url, json, test_port)?,
         .Visit { url } => do_visit(url)?,
         .Version => { say("${traffickit.APP_NAME} ${traffickit.APP_VERSION} (Blood 0.0.26)")?; 0 },

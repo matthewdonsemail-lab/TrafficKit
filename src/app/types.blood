@@ -66,6 +66,12 @@ pub enum Cmd {
         @cli.Command(positional: true, default: "", help: "proxy pool file to store (label|url|country|sticky_key lines); empty lists") file: str,
         @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
     },
+    @cli.Command(help: "convert a provider proxy export to a TrafficKit pool file")
+    ProxiesImport {
+        @cli.Command(positional: true) file: str,
+        @cli.Command(default: "", help: "provider of the export: 2captcha") provider: str,
+        @cli.Command(default: "", help: "pool file to write label|url|country|sticky_key lines to; credentials never go to stdout") out: str,
+    },
     @cli.Command(help: "open one of your own pages as itself and show which tags fire; analytics hits are dropped, not sent")
     Tags {
         @cli.Command(positional: true) url: str,
