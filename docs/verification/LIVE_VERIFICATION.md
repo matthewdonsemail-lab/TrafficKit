@@ -68,3 +68,32 @@ This run also verified persistent `sessions`/`cookies`/`session_events`, transpo
 - Deflate body decoding is not wired; Myuri timeline is timing only (GET-only, no DOM/JS).
 - Blood issue #10767 (move `TrustStore.system()` to `tls.io`) is open; trust roots work here
   through `http.Client.Host` / `std.sys.TlsRoots`.
+
+## CheatingKit live check - 30 Dec 2026
+
+Target: `https://cyber.cheatingkit.com` (owner's own site, Google Analytics watched by owner).
+
+Commands:
+
+```
+traffickit pages https://cyber.cheatingkit.com/sitemap.xml
+traffickit plan https://cyber.cheatingkit.com --sitemap https://cyber.cheatingkit.com/sitemap.xml --count 4 --hours 1 --seed 7
+traffickit crawl latest --live --limit 4
+```
+
+Results:
+
+- Sitemap: 2 pages (`/`, `/pricing/`). robots: 2 allowed, 0 disallowed. Page metadata queries: 2.
+- Plan `plan-7-1798642539` stored in `data/traffickit.db`: 4 visits, countries FR/BR/SG/VN, browsers chrome/firefox, all desktop.
+- Query from page metadata: `Find your security holes before hackers and AI agents hackers do.`
+- Live crawl over Blood TLS 1.3 + HTTP/2:
+
+```
+#1 200 h2 https://cyber.cheatingkit.com/pricing/ (+1 same-host pages, dwell 13567ms)
+#2 200 h2 https://cyber.cheatingkit.com/ (+1 same-host pages, dwell 21841ms)
+#3 200 h2 https://cyber.cheatingkit.com/ (+1 same-host pages, dwell 15491ms)
+#4 200 h2 https://cyber.cheatingkit.com/pricing/ (+1 same-host pages, dwell 22542ms)
+sent 4 of 4 visits over HTTP/2 + TLS 1.3; state saved in data/traffickit.db
+```
+
+Total wall time about 1 minute. All 4 visits returned 200 over h2, with same-host follow-up pages and Myuri dwell timing.

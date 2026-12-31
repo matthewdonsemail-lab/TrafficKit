@@ -334,6 +334,16 @@ fn do_crawl(plan_path: str, live: bool, limit: u64)
             say("  #${v.n} transport error: ${resp.error}")?
             continue
         }
+        // Run page scripts (GTM/GA) so analytics beacons fire during the dwell window.
+        let landing_scripts = traffickit.script.extract_scripts(resp.body.clone())
+        // Tell the host bridge which site we are visiting so location.hostname (used by GTM's domain gate) matches.
+        let setup_script = "__tk_host = '${plan.host}'"
+        let all_scripts: Vec<str> = [setup_script.clone()]
+        for s in landing_scripts { all_scripts.push(s.clone()) }
+        if !all_scripts.is_empty() {
+            let gtm_res = traffickit.script.run_scripts(all_scripts)
+            say("  gtm res: ${gtm_res}")?
+        }
         // Dwell time from the Myuri behaviour timeline (GET only: scroll and click are timing, not DOM).
         if v.behaviour.dwell_ms > 0 {
             std.sys.Clock.sleep(std.time.nanos(v.behaviour.dwell_ms))
@@ -374,6 +384,10 @@ fn do_crawl(plan_path: str, live: bool, limit: u64)
                     stopped = true
                     say("  #${v.n} follow-up ${next_resp.status} ${next} (stopped: rate limit or block)")?
                     break
+                }
+                let follow_scripts = traffickit.script.extract_scripts(next_resp.body.clone())
+                if !follow_scripts.is_empty() {
+                    let _ = traffickit.script.run_scripts(follow_scripts)
                 }
                 traffickit.store.record_event(v.session.clone(), now, next.clone(), "page", "${next_resp.status}", "follow-up")?
                 mut_pages += 1
