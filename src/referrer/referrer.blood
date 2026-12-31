@@ -83,11 +83,9 @@ pub fn encode_query(text: str) -> str {
         } else if is_plain(b) {
             parts.push(std.text.from_scalar(b.to_u32()))
         } else {
-            let hi = (b.to_u64() >> 4) & 15
-            let lo = b.to_u64() & 15
+            let byte: Vec<u8> = [b]
             parts.push("%")
-            parts.push(traffickit.rng.nibble(hi))
-            parts.push(traffickit.rng.nibble(lo))
+            parts.push(std.enc.hex_str(byte))
         }
     }
     std.text.join(parts, "")

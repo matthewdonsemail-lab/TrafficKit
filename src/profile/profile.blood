@@ -65,7 +65,7 @@ pub fn derive(fp: traffickit.fingerprint.Fingerprint, seed: u64) -> UserAgentPro
     let pages_max = pages_min + traffickit.rng.range(seed, "uap.pages_max", 0, 2, 6)
     let bounce = traffickit.rng.range(seed, "uap.bounce", 0, 12, 42)
     let id_bytes = traffickit.rng.bytes(seed, "uap.id", 0)
-    let id_hex = traffickit.rng.hex(id_bytes)
+    let id_hex = std.enc.hex_str(id_bytes)
     let short = id_hex[0..12].clone()
     UserAgentProfile {
         id: "uap-${fp.id.clone()}-${short}",

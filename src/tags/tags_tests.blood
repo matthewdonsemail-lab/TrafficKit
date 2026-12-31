@@ -1,0 +1,77 @@
+/// Tag checks without a browser: the arguments that keep hits on this machine, and the answer.
+namespace traffickit.tags
+
+test "only the page and the tag script host skip the dead proxy" {
+    let args = browser_args("https://cyber.cheatingkit.com/", "cyber.cheatingkit.com", 0)
+    let proxy = args.find_index({ a => a == "--proxy" }) ?? 0
+    assert args[proxy + 1] == "http://127.0.0.1:9"
+    let allowed = args.find_index({ a => a == "--no-proxy" }) ?? 0
+    assert args[allowed + 1] == "cyber.cheatingkit.com,www.googletagmanager.com"
+    assert !args.contains("--user-agent")
+    assert !args.contains("--header")
+}
+
+test "a test proxy gets all traffic" {
+    let args = browser_args("http://cyber.cheatingkit.com/", "cyber.cheatingkit.com", 8931)
+    let proxy = args.find_index({ a => a == "--proxy" }) ?? 0
+    assert args[proxy + 1] == "http://127.0.0.1:8931"
+    assert !args.contains("--no-proxy")
+}
+
+test "an answer lists containers and the hits that were dropped" {
+    let data = r#"{"status":200,"error":"","title":"CyberKit","containers":["GTM-MMNN898K","G-S8LVCQKZZ3"],"events":["gtm.js"],"written":true,"scripts":["https://www.googletagmanager.com/gtm.js?id=GTM-MMNN898K"],"requests":[{"how":"script","url":"https://www.googletagmanager.com/gtm.js?id=GTM-MMNN898K","hit":false,"body":""},{"how":"fetch","url":"https://www.google-analytics.com/g/collect?v=2&tid=G-S8LVCQKZZ3&en=page_view","hit":true,"body":""}]}"#
+    let report = parse_answer(std.json.encode(Envelope { data }))?
+    assert report.status == 200
+    assert report.containers.len() == 2
+    let sent = hits(report)
+    assert sent.len() == 1
+    assert verdict(report) == .Started
+    assert describe(sent[0]) == "fetch www.google-analytics.com/g/collect tag=G-S8LVCQKZZ3 event=page_view"
+}
+
+test "a browser error keeps its reason" {
+    let text = r#"{"error":{"code":"timeout","message":"no answer"},"request_id":"1"}"#
+    let message = try { parse_answer(text)?.title } catch {
+        Error.Browser { message } => message,
+        Error.BadUrl => "",
+    }
+    assert message == "timeout: no answer"
+}
+
+test "every status and page state gets the verdict the proven rule gives" {
+    // The same five facts the Lean model takes, for every status a server can send.
+    let checked: u64 = 0
+    for status in 0..1000 {
+        for bits in 0..16 {
+            let answered = bits % 2 == 1
+            let written = bits / 2 % 2 == 1
+            let started = bits / 4 % 2 == 1
+            let lost = bits / 8 % 2 == 1
+            let got = judge(answered, status, written, started, lost)
+            let conclusive = answered && status >= 200 && status <= 299 && written
+            assert (got == .Started) == (conclusive && started && !lost)
+            assert (got == .NoTags) == (conclusive && !started && !lost)
+            assert (got == .DidNotStart) == (conclusive && lost)
+            assert (got == .NotLoaded) == !answered
+            checked += 1
+        }
+    }
+    assert checked == 16_000
+}
+
+test "a tag script that never loaded is a problem, not a page without tags" {
+    let blocked = Report { status: 200, written: true, scripts: ["https://www.googletagmanager.com/gtm.js?id=GTM-MMNN898K"] }
+    assert verdict(blocked) == .DidNotStart
+    assert missing(blocked) == ["GTM-MMNN898K"]
+    let half = Report { status: 200, written: true, containers: ["GTM-MMNN898K"], scripts: ["https://www.googletagmanager.com/gtm.js?id=GTM-MMNN898K", "https://www.googletagmanager.com/gtag/js?id=G-S8LVCQKZZ3"] }
+    assert missing(half) == ["G-S8LVCQKZZ3"]
+    assert verdict(half) == .DidNotStart
+}
+
+test "an unfinished page, an error page and silence never read as no tags" {
+    assert verdict(Report { status: 200 }) == .Unfinished
+    assert verdict(Report { status: 530, written: true }) == .ServerError
+    assert verdict(Report {}) == .NotLoaded
+    assert verdict(Report { status: 200, error: "TypeError: Failed to fetch", written: true }) == .NotLoaded
+    assert verdict(Report { status: 200, written: true, scripts: ["https://example.com/app.js"] }) == .NoTags
+}

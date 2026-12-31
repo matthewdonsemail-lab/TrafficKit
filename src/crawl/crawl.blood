@@ -1,5 +1,5 @@
-/// Page discovery in Blood: sitemap parsing, same-host link extraction, URL normalization
-/// and seeded random ordering. No HTML or XML library sits behind it.
+/// Page discovery in Blood: sitemap parsing, same-host link extraction, robots.txt rules and
+/// seeded random ordering. URLs go through `std.url` and sitemaps through Blood's `xml` scanner.
 namespace traffickit.crawl
 
 priv fn find_opt(s: str, needle: str, from: u64) -> Option<u64> {
@@ -8,86 +8,43 @@ priv fn find_opt(s: str, needle: str, from: u64) -> Option<u64> {
     .Some(at)
 }
 
-/// Host of an http(s) URL, without the scheme, userinfo or port path.
+/// The parsed URL when it is absolute http(s), which is all TrafficKit plans or fetches.
+priv fn web_url(url: str) -> Option<std.url.Url> {
+    let parsed = std.url.parse(url) catch { std.Malformed { .. } => return .None }
+    if parsed.scheme == "https" || parsed.scheme == "http" { .Some(parsed) } else { .None }
+}
+
+/// Host of an http(s) URL, with its port when that is not the scheme's default.
 pub fn host_of(url: str) -> str {
-    let start = if url.starts_with("https://") { 8 } else if url.starts_with("http://") { 7 } else { return "" }
-    if url.len() <= start { return "" }
-    let rest = url[start..url.len()].clone()
-    let cut = match find_opt(rest.clone(), "/", 0) {
-        .Some(i) => i,
-        .None => rest.len(),
-    }
-    let host = rest[0..cut].clone()
-    match find_opt(host.clone(), "@", 0) {
-        .Some(i) => host[i + 1..host.len()].clone(),
-        .None => host,
-    }
+    let .Some(u) = web_url(url) else { return "" }
+    if u.port is .Some(port) { "${u.host}:${port}" } else { u.host.clone() }
 }
 
 /// `https://host` or `http://host` for an http(s) URL.
 pub fn origin_of(url: str) -> str {
-    let host = host_of(url.clone())
-    if host.is_empty() { return "" }
-    if url.starts_with("https://") { "https://${host}" } else { "http://${host}" }
+    let .Some(u) = web_url(url) else { return "" }
+    u.origin()
 }
 
 /// Path plus query of a URL, starting with `/`. A URL with no path gives `/`.
 pub fn path_of(url: str) -> str {
-    let start = if url.len() > 8 && url.starts_with("https://") { 8 } else if url.len() > 7 && url.starts_with("http://") { 7 } else { return "/" }
-    let rest = url[start..url.len()].clone()
-    match find_opt(rest.clone(), "/", 0) {
-        .Some(i) => {
-            let raw = rest[i..rest.len()].clone()
-            let cut = match find_opt(raw.clone(), "#", 0) {
-                .Some(j) => j,
-                .None => raw.len(),
-            }
-            if cut == 0 { "/" } else { raw[0..cut].clone() }
-        }
-        .None => "/",
-    }
+    let .Some(u) = web_url(url) else { return "/" }
+    if u.query is .Some(query) { "${u.path}?${query}" } else { u.path.clone() }
 }
 
-/// The URL without its #fragment.
+/// The URL without its #fragment, otherwise as written.
 pub fn strip_fragment(url: str) -> str {
-    let cut = match find_opt(url.clone(), "#", 0) {
-        .Some(i) => i,
-        .None => url.len(),
-    }
-    url[0..cut].clone()
-}
-
-priv fn dir_of(path: str) -> str {
-    let i = path.len()
-    while i > 1 {
-        let j = i - 1
-        if path.byte(j) == 47 {
-            return path[0..i].clone()
-        }
-        i = j
-    }
-    "/"
+    let end = url.find("#") ?? url.len()
+    url[0..end].clone()
 }
 
 /// Resolve a link from a page against the page URL. Returns an empty string for fragments,
-/// mail links and script links.
+/// mail links, script links and anything else that is not an http(s) page.
 pub fn resolve(base: str, raw: str) -> str {
-    let href = strip_fragment(raw.trim().clone())
+    let href = strip_fragment(raw.trim())
     if href.is_empty() { return "" }
-    if href.starts_with("#") || href.starts_with("javascript:") || href.starts_with("mailto:") || href.starts_with("tel:") || href.starts_with("data:") {
-        return ""
-    }
-    if href.starts_with("http://") || href.starts_with("https://") { return href }
-    let origin = origin_of(base.clone())
-    if origin.is_empty() { return "" }
-    if href.starts_with("//") {
-        let scheme = if base.starts_with("https://") { "https:" } else { "http:" }
-        return "${scheme}${href}"
-    }
-    if href.starts_with("/") { return "${origin}${href}" }
-    let clean = if href.starts_with("./") { href[2..href.len()].clone() } else { href }
-    let base_path = path_of(base.clone())
-    "${origin}${dir_of(base_path)}${clean}"
+    let u = std.url.resolve(base, href) catch { std.Malformed { .. } => return "" }
+    if u.scheme == "https" || u.scheme == "http" { u.href() } else { "" }
 }
 
 /// True when a URL points at a static asset rather than a page.
@@ -111,23 +68,33 @@ pub fn same_host(a: str, b: str) -> bool {
     !ha.is_empty() && ha == hb
 }
 
-/// Every `<loc>` URL in a sitemap or sitemap index, in order, without duplicates.
-pub fn parse_sitemap(xml: str) -> Vec<str> {
+/// Every `<loc>` URL in a sitemap or sitemap index, in order, without duplicates. Entities and
+/// CDATA are decoded. Text that stops being XML ends the list there, so a plain list of URLs
+/// gives none.
+pub fn parse_sitemap(text: str) -> Vec<str> {
     let out: Vec<str> = []
-    let mut_pos = 0
-    while mut_pos < xml.len() {
-        let open = match find_opt(xml.clone(), "<loc>", mut_pos) {
-            .Some(v) => v,
-            .None => break,
+    let scanner = xml.Scanner.new()
+    scanner.push(text)
+    scanner.finish()
+    let in_loc = false
+    let url = ""
+    while true {
+        let step = scanner.next() catch { xml.Error.Malformed { .. } | xml.Error.Truncated { .. } | xml.Error.TooLarge { .. } | xml.Error.TooManyAttributes { .. } | xml.Error.WrongState { .. } => break }
+        let .Token { token } = step else { break }
+        let buffer = scanner.buffer()
+        // The qualified name, so an image sitemap's `<image:loc>` is not taken for a page.
+        let is_loc = std.bytes.eq(token.qualified(buffer), "loc")
+        match token.kind {
+            .StartTag => if is_loc { in_loc = true; url = "" },
+            .Text => if in_loc { url.push(xml.decode(token.content(buffer))) },
+            .Cdata => if in_loc { url.push(std.text.from_utf8_lossy(token.content(buffer))) },
+            .EndTag => if is_loc {
+                in_loc = false
+                let page = url.trim().clone()
+                if !page.is_empty() && !out.contains(page) { out.push(page) }
+            },
+            .EmptyTag | .Comment | .Pi | .Declaration => {},
         }
-        let start = open + 5
-        let close = match find_opt(xml.clone(), "</loc>", start) {
-            .Some(v) => v,
-            .None => break,
-        }
-        let url = xml[start..close].trim().clone()
-        if !url.is_empty() && !out.contains(url.clone()) { out.push(url) }
-        mut_pos = close + 6
     }
     out
 }
@@ -159,15 +126,6 @@ pub fn extract_links(html: str, base: str) -> Vec<str> {
     scan_hrefs(html.clone(), "href=\"".clone(), "\"".clone(), base.clone(), mut out)
     scan_hrefs(html.clone(), "href='".clone(), "'".clone(), base.clone(), mut out)
     out
-}
-
-priv fn ascii_lower(s: str) -> str {
-    let parts: Vec<str> = []
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b >= 65 && b <= 90 { parts.push(std.text.from_scalar((b + 32).to_u32())) } else { parts.push(std.text.from_scalar(b.to_u32())) }
-    }
-    std.text.join(parts, "")
 }
 
 priv fn cut_at(s: str, needle: str, from: u64) -> u64 {
@@ -220,7 +178,7 @@ pub fn robots_allows(robots: str, path: str) -> bool {
             .Some(i) => i,
             .None => continue,
         }
-        let key = ascii_lower(line[0..colon].trim().clone())
+        let key = std.text.ascii_lower_str(line[0..colon].trim())
         let value = line[colon + 1..line.len()].trim().clone()
         if key == "user-agent" {
             if saw_rule { star_group = false; saw_rule = false }
@@ -408,9 +366,32 @@ test "URL helpers split host, origin and path" {
     assert !traffickit.crawl.is_asset("https://example.com/pricing")
 }
 
+test "links resolve the way a browser resolves them" {
+    let page = "https://example.com/blog/2026/post?ref=1"
+    assert traffickit.crawl.resolve(page, "../about") == "https://example.com/blog/about"
+    assert traffickit.crawl.resolve(page, "?page=2") == "https://example.com/blog/2026/post?page=2"
+    assert traffickit.crawl.resolve(page, "//cdn.example.com/x") == "https://cdn.example.com/x"
+    assert traffickit.crawl.resolve(page, "HTTPS://Example.com:443/a") == "https://example.com/a"
+    assert traffickit.crawl.resolve(page, "mailto:hi@example.com") == ""
+    assert traffickit.crawl.resolve(page, "javascript:void(0)") == ""
+    assert traffickit.crawl.resolve(page, "#top") == ""
+    assert traffickit.crawl.host_of("https://user@example.com:8443/a") == "example.com:8443"
+    assert traffickit.crawl.host_of("https://example.com?x=1") == "example.com"
+    assert traffickit.crawl.host_of("not a url") == ""
+}
+
+test "a sitemap decodes entities and CDATA and skips image locations and comments" {
+    let sitemap = "<?xml version=\"1.0\"?><urlset><!-- <loc>https://example.com/old</loc> --><url><loc>https://example.com/a?x=1&amp;y=2</loc><image:image><image:loc>https://example.com/a.png</image:loc></image:image></url><url><loc><![CDATA[https://example.com/b]]></loc></url></urlset>"
+    let pages = traffickit.crawl.parse_sitemap(sitemap)
+    assert pages.len() == 2
+    assert pages[0] == "https://example.com/a?x=1&y=2"
+    assert pages[1] == "https://example.com/b"
+    assert traffickit.crawl.parse_sitemap("https://example.com/\nhttps://example.com/pricing\n").is_empty()
+}
+
 test "sitemap and HTML link extraction keep same-host pages only" {
-    let xml = "<urlset><url><loc>https://example.com/</loc></url><url><loc>https://example.com/pricing</loc></url><url><loc> https://example.com/about </loc></url></urlset>"
-    let pages = traffickit.crawl.parse_sitemap(xml)
+    let sitemap = "<urlset><url><loc>https://example.com/</loc></url><url><loc>https://example.com/pricing</loc></url><url><loc> https://example.com/about </loc></url></urlset>"
+    let pages = traffickit.crawl.parse_sitemap(sitemap)
     assert pages.len() == 3
     assert pages[1] == "https://example.com/pricing"
     let html = "<a href=\"/pricing\">P</a><a href='about'>A</a><a href=\"https://other.com/x\">X</a><a href=\"/app.js\">J</a><a href=\"/pricing#top\">P2</a><a href=\"#top\">T</a>"

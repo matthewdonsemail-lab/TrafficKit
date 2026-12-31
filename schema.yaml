@@ -50,6 +50,15 @@ tables:
     columns:
       id: {type: text, pk: true}
       fingerprint_id: {type: text, ref: fingerprints.id}
+      browser: {type: text, default: "''"}
+      os: {type: text, default: "''"}
+      device: {type: text, default: "''"}
+      user_agent: {type: text, default: "''"}
+      platform: {type: text, default: "''"}
+      locale: {type: text, default: "''"}
+      timezone: {type: text, default: "''"}
+      viewport_w: {type: integer, default: "0"}
+      viewport_h: {type: integer, default: "0"}
       screen_w: {type: integer}
       screen_h: {type: integer}
       device_memory_gb: {type: integer}
@@ -239,8 +248,16 @@ mcp:
       command: "traffickit plan {target} --sitemap {sitemap} --count {count} --country {country} --hours {hours} --seed {seed} --out {out}"
     trafficCrawl:
       required: [plan]
-      props: {plan: string, live: boolean, limit: integer}
-      command: "traffickit crawl {plan} --limit {limit}"
+      props: {plan: string, live: boolean, limit: integer, profiles: integer, per_hours: integer, db: string}
+      command: "traffickit crawl {plan} --limit {limit} --profiles {profiles} --per-hours {per_hours} --db {db}"
+    tagsCheck:
+      required: [url]
+      props: {url: string, json: boolean}
+      command: "traffickit tags {url}"
+    visitOnce:
+      required: [url]
+      props: {url: string}
+      command: "traffickit visit {url}"
 
 # Agent hooks, in the shape REPOS/log uses (.agents/hooks.json):
 # events name a trigger, matcher is a command/tool regex, command runs through the Blood CLI.
@@ -318,7 +335,7 @@ actions:
   - name: crawlPlan
     meantToDo: "send the visits of a saved plan with browser-ordered headers through the Blood HTTP client"
     entry: src/app/main.blood -> do_crawl, src/http/browser.blood
-    run: "traffickit crawl {plan} --live --limit {limit}"
+    run: "traffickit crawl {plan} --live --limit {limit} --profiles {profiles} --per-hours {per_hours}"
     tablesTouched: [visits, runs]
     constraints:
       dryRunByDefault: true
@@ -327,4 +344,17 @@ actions:
       oneHostOnly: true
       noFormsNoAuth: true
       respectsRobotsTxt: false
+      profileCapPerRun: true
       note: "live requests use pkg/http (Blood's own HTTP client); the custom TLS ClientHello builder is not yet wired into the socket layer, see DOCS/curl_cffi/PORT_NOTES.md"
+
+  - name: checkTags
+    meantToDo: "open one of your own pages in blood-browser as itself and show which tags fire"
+    entry: src/app/main.blood -> do_tags, src/tags/tags.blood
+    run: "traffickit tags {url}"
+    tablesTouched: []
+    constraints:
+      honestIdentity: true
+      analyticsHitsDropped: true
+      exitCode: "0 only when every tag the page asked for started; 1 for a problem, no tags, or a page that could not be checked"
+      reachesOnly: "the page's host and www.googletagmanager.com; every other host goes to a dead local proxy"
+      note: "needs blood-browser: $BLOOD_BROWSER, ~/.blood-browser, or PATH"

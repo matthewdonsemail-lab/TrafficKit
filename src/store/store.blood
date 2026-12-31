@@ -96,6 +96,15 @@ priv fn profile_row(p: traffickit.profile.UserAgentProfile) -> ProfileRow {
     ProfileRow {
         id: p.id.clone(),
         fingerprint_id: p.fingerprint_id.clone(),
+        browser: p.browser.clone(),
+        os: p.os.clone(),
+        device: p.device.clone(),
+        user_agent: p.user_agent.clone(),
+        platform: p.platform.clone(),
+        locale: p.locale.clone(),
+        timezone: p.timezone.clone(),
+        viewport_w: p.viewport_w.to_i64(),
+        viewport_h: p.viewport_h.to_i64(),
         screen_w: p.screen_w.to_i64(),
         screen_h: p.screen_h.to_i64(),
         device_memory_gb: p.device_memory_gb.to_i64(),
@@ -120,15 +129,15 @@ priv fn profile_from_row(r: ProfileRow) -> traffickit.profile.UserAgentProfile {
     traffickit.profile.UserAgentProfile {
         id: r.id.clone(),
         fingerprint_id: r.fingerprint_id.clone(),
-        browser: "",
-        os: "",
-        device: "",
-        user_agent: "",
-        platform: "",
-        locale: "",
-        timezone: "",
-        viewport_w: 0,
-        viewport_h: 0,
+        browser: r.browser.clone(),
+        os: r.os.clone(),
+        device: r.device.clone(),
+        user_agent: r.user_agent.clone(),
+        platform: r.platform.clone(),
+        locale: r.locale.clone(),
+        timezone: r.timezone.clone(),
+        viewport_w: r.viewport_w.to_u64(),
+        viewport_h: r.viewport_h.to_u64(),
         screen_w: r.screen_w.to_u64(),
         screen_h: r.screen_h.to_u64(),
         device_memory_gb: r.device_memory_gb.to_u64(),
@@ -256,6 +265,17 @@ pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
     let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN transport TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
     let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN proxy_label TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
     let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN ip_geo TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    for col in ["browser", "os", "device", "user_agent", "platform", "locale", "timezone"] {
+        let _ = try { sql.exec("ALTER TABLE profiles ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    }
+    for col in ["viewport_w", "viewport_h"] {
+        let _ = try { sql.exec("ALTER TABLE profiles ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 0", [])? } catch { _ => 0i64 }
+    }
+    // Older files stored profiles without the fingerprint identity fields. Recover them from
+    // the visit snapshot and its fingerprint so old plans still replay with the same profile.
+    let _ = try {
+        sql.exec("UPDATE profiles SET browser = COALESCE((SELECT browser FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), browser), os = COALESCE((SELECT os FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), os), device = COALESCE((SELECT device FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), device), user_agent = COALESCE((SELECT user_agent FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), user_agent), viewport_w = COALESCE((SELECT viewport_w FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), viewport_w), viewport_h = COALESCE((SELECT viewport_h FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), viewport_h), platform = COALESCE((SELECT platform FROM fingerprints WHERE fingerprints.id = profiles.fingerprint_id LIMIT 1), platform), locale = COALESCE((SELECT locale FROM fingerprints WHERE fingerprints.id = profiles.fingerprint_id LIMIT 1), locale), timezone = COALESCE((SELECT timezone FROM fingerprints WHERE fingerprints.id = profiles.fingerprint_id LIMIT 1), timezone) WHERE browser = ''", [])?
+    } catch { _ => 0i64 }
 }
 
 /// True when the fingerprints table has no rows.
@@ -331,8 +351,10 @@ pub fn load_fingerprints() -> traffickit.fingerprint.FingerprintStore needs { sq
 
 priv fn insert_profile(p: traffickit.profile.UserAgentProfile) needs { sql.Db } fails { sql.Error } {
     let r = profile_row(p)
-    let _ = sql.exec("INSERT OR REPLACE INTO profiles (id, fingerprint_id, screen_w, screen_h, device_memory_gb, hardware_concurrency, touch_points, canvas_noise, webgl_vendor, webgl_renderer, dwell_min_ms, dwell_max_ms, scroll_min_pct, scroll_max_pct, pages_min, pages_max, bounce_pct, referrer_style, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [sql.text(r.id.clone()), sql.text(r.fingerprint_id.clone()), sql.int(r.screen_w), sql.int(r.screen_h),
+    let _ = sql.exec("INSERT OR REPLACE INTO profiles (id, fingerprint_id, browser, os, device, user_agent, platform, locale, timezone, viewport_w, viewport_h, screen_w, screen_h, device_memory_gb, hardware_concurrency, touch_points, canvas_noise, webgl_vendor, webgl_renderer, dwell_min_ms, dwell_max_ms, scroll_min_pct, scroll_max_pct, pages_min, pages_max, bounce_pct, referrer_style, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [sql.text(r.id.clone()), sql.text(r.fingerprint_id.clone()), sql.text(r.browser.clone()), sql.text(r.os.clone()),
+         sql.text(r.device.clone()), sql.text(r.user_agent.clone()), sql.text(r.platform.clone()), sql.text(r.locale.clone()),
+         sql.text(r.timezone.clone()), sql.int(r.viewport_w), sql.int(r.viewport_h), sql.int(r.screen_w), sql.int(r.screen_h),
          sql.int(r.device_memory_gb), sql.int(r.hardware_concurrency), sql.int(r.touch_points), sql.int(r.canvas_noise),
          sql.text(r.webgl_vendor.clone()), sql.text(r.webgl_renderer.clone()), sql.int(r.dwell_min_ms), sql.int(r.dwell_max_ms),
          sql.int(r.scroll_min_pct), sql.int(r.scroll_max_pct), sql.int(r.pages_min), sql.int(r.pages_max), sql.int(r.bounce_pct),
@@ -532,11 +554,61 @@ test "a plan saves and loads with visits, pages, referrers and profiles" {
         assert back.visits[0].behaviour.total_ms == plan.visits[0].behaviour.total_ms
         assert back.visits[5].n == 6
         assert back.profiles.len() == 6
+        for i in 0..6 {
+            let want = plan.profiles[i].clone()
+            let got = traffickit.traffic.profile_for(back.clone(), back.visits[i].profile_id.clone()) ?? plan.profiles[0].clone()
+            assert got.id == back.visits[i].profile_id
+            assert got.id == want.id
+            assert got.browser == want.browser
+            assert got.os == want.os
+            assert got.device == want.device
+            assert got.user_agent == want.user_agent
+            assert got.platform == want.platform
+            assert got.locale == want.locale
+            assert got.timezone == want.timezone
+            assert got.viewport_w == want.viewport_w
+            assert got.viewport_h == want.viewport_h
+            assert got.screen_w == want.screen_w
+            assert got.screen_h == want.screen_h
+            assert got.canvas_noise == want.canvas_noise
+            assert got.webgl_renderer == want.webgl_renderer
+            assert got.dwell_max_ms == want.dwell_max_ms
+            assert got.bounce_pct == want.bounce_pct
+        }
+        assert traffickit.traffic.profile_for(back.clone(), "uap-missing").is_none()
         assert traffickit.store.latest_plan_id()? is .Some(_)
         traffickit.store.mark_visit(plan.id.clone(), 1, "ok", 200, "sent", "h2", "tcp", "", "VN")?
         let state = sql.scalar<str>("SELECT state FROM visits WHERE plan_id = ? AND n = ?", [sql.text(plan.id.clone()), sql.int(1)])?
         assert state == "ok"
         let status = sql.scalar<i64>("SELECT http_status FROM visits WHERE plan_id = ? AND n = ?", [sql.text(plan.id.clone()), sql.int(1)])?
         assert status == 200
+    }
+}
+
+test "old profile rows without identity columns are backfilled from their visits and fingerprints" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        let store = traffickit.fingerprint.synth(4, 12, 1000)
+        let pages: Vec<str> = ["https://example.com/"]
+        let plan = traffickit.traffic.build_plan("https://example.com", pages, store.clone(),
+            traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 3, 1_800_000_000, 3600, 5, 1000, [])
+        traffickit.store.save_fingerprints(store, "fresh", 1000)?
+        traffickit.store.save_plan(plan.clone(), 1000)?
+        // Simulate a database written before profiles carried the fingerprint identity fields.
+        let _ = sql.exec("UPDATE profiles SET browser = '', os = '', device = '', user_agent = '', platform = '', locale = '', timezone = '', viewport_w = 0, viewport_h = 0", [])?
+        traffickit.store.ensure_schema()?
+        let back = traffickit.store.load_plan(plan.id.clone())?
+        for i in 0..3 {
+            let got = traffickit.traffic.profile_for(back.clone(), back.visits[i].profile_id.clone()) ?? plan.profiles[0].clone()
+            let want = plan.profiles[i].clone()
+            assert got.browser == want.browser
+            assert got.os == want.os
+            assert got.device == want.device
+            assert got.user_agent == want.user_agent
+            assert got.platform == want.platform
+            assert got.locale == want.locale
+            assert got.timezone == want.timezone
+            assert got.viewport_w == want.viewport_w
+            assert got.viewport_h == want.viewport_h
+        }
     }
 }

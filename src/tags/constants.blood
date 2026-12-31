@@ -1,0 +1,43 @@
+/// Settings and the two in-page scripts of a tag check. The scripts are JavaScript because they
+/// run inside the page under test; nothing in TrafficKit itself runs them.
+namespace traffickit.tags
+
+/// The only outside host a tag check may reach: it serves the container and tag scripts.
+pub const TAG_SCRIPT_HOST: str = "www.googletagmanager.com"
+
+/// The discard port on this machine. Every host that is not allowed goes to this proxy, where
+/// nothing listens, so the connection fails before a byte leaves.
+priv const DEAD_PROXY_PORT: u64 = 9
+
+/// How long tags get to fire after the page has loaded.
+priv const SETTLE_MS: u64 = 6000
+priv const PAGE_TIMEOUT_MS: u64 = 30000
+
+/// Runs before the page: records every request scripts start, drops analytics hits and anything
+/// else that is not a plain read (GET or HEAD), whichever company's script sends it, then loads
+/// the real page from its own address into this document.
+priv const RECORDER: str = r#"<!doctype html><script>(()=>{
+const seen=[];window.__tk=seen;
+const hosts=/(^|\.)(google-analytics\.com|analytics\.google\.com|doubleclick\.net|googleadservices\.com|googlesyndication\.com)$/;
+const isHit=u=>hosts.test(u.hostname)||/\/collect\/?$/.test(u.pathname)||(u.hostname==='www.googletagmanager.com'&&!/^\/(gtm\.js|gtag\/)/.test(u.pathname));
+const drop=(how,raw,body,method)=>{let u;try{u=new URL(String(raw&&raw.url||raw),location.href)}catch{return false}
+const hit=isHit(u)||!/^(GET|HEAD)$/i.test(method||'GET');seen.push({how,url:u.href,hit,body:typeof body==='string'?body.slice(0,4000):''});return hit};
+const get=window.fetch;
+window.fetch=function(i,o){return drop('fetch',i,o&&o.body,o&&o.method||i&&i.method)?Promise.resolve(new Response(null,{status:204})):get.apply(this,arguments)};
+navigator.sendBeacon=(u,b)=>{drop('beacon',u,b,'POST');return true};
+const X=XMLHttpRequest.prototype,open=X.open,send=X.send;
+X.open=function(m,u){this.__tkUrl=u;this.__tkMethod=m;return open.apply(this,arguments)};
+X.send=function(b){if(!drop('xhr',this.__tkUrl,b,this.__tkMethod))return send.apply(this,arguments)};
+for(const [C,how] of [[HTMLImageElement,'image'],[HTMLScriptElement,'script'],[HTMLIFrameElement,'frame']]){
+const d=Object.getOwnPropertyDescriptor(C.prototype,'src');
+Object.defineProperty(C.prototype,'src',{...d,set(v){if(!drop(how,v))d.set.call(this,v)}})}
+get(location.href).then(async r=>{window.__tkStatus=r.status;const page=await r.text();document.open();document.write(page);document.close();window.__tkWritten=true}).catch(e=>{window.__tkError=String(e)});
+})()</script>"#
+
+/// Runs after the page: returns a `Report` as JSON text.
+priv const READER: str = r#"JSON.stringify({
+status:window.__tkStatus||0,error:window.__tkError||'',title:document.title,
+containers:Object.keys(window.google_tag_manager||{}).filter(k=>/^(GTM|GT|G|AW|DC|UA)-/.test(k)),
+events:Array.from(window.dataLayer||[]).map(x=>x&&(x.event||(x[0]==='event'&&x[1]))).filter(x=>typeof x==='string'),
+requests:window.__tk||[],written:window.__tkWritten===true&&document.readyState==='complete',
+scripts:Array.from(document.scripts).map(s=>s.src).filter(Boolean)})"#

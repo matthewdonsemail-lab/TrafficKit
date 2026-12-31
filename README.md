@@ -109,6 +109,7 @@ flowchart LR
 | Pacing | `src/pacing` | Equal slots over a window of hours with keyed BLAKE3 jitter; gap and span helpers |
 | Traffic | `src/traffic` | `build_plan`, `summarize` |
 | Random | `src/rng` | BLAKE3 keyed derivation, ranges, indexes, hex |
+| Tags | `src/tags` | Opens your own page in blood-browser as itself and lists the tags that fire; analytics hits are dropped |
 | App | `src/app` | CLI commands, SQLite-backed store, file and URL merge, plan save (optional JSON export), dry/live crawl by plan id or `latest` |
 | Schema | `schema.yaml`, `src/generated/tools.blood` | Tables, MCP tools, hooks, actions |
 
@@ -156,6 +157,9 @@ wrapper finds them, the same way CyberGTM's does:
 # dry-run the newest stored plan (default); add --live to send GETs through the Blood HTTP client
 .\traffickit.exe crawl latest
 .\traffickit.exe crawl latest --live --limit 5
+.\traffickit.exe crawl latest --db data/other.db --profiles 20 --per-hours 24
+.\traffickit.exe visit https://becomeafish.com/   # one real visit, shown in Analytics as traffickit / test
+.\traffickit.exe tags https://cyber.cheatingkit.com/   # exits 0 only when every tag the page asked for started
 # or by plan id, e.g. plan-3-1798624529
 .\traffickit.exe crawl plan-3-1798624529
 ```

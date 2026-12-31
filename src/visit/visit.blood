@@ -1,0 +1,76 @@
+/// Opens one page in blood-browser, once, and lets the page's own analytics count the visit. It
+/// answers one question: does Google Analytics receive visits from this page?
+///
+/// ############################################################################################
+/// ##                                                                                        ##
+/// ##                                THIS WON'T FAKE VISITORS                                ##
+/// ##                                                                                        ##
+/// ##  Every visit from here is real, is ours, and says so in the analytics it reaches.      ##
+/// ##                                                                                        ##
+/// ##  It will not pretend to be a person, or to have come from Google or anywhere else.     ##
+/// ##  It will not hide that TrafficKit made the visit.                                      ##
+/// ##  It will not run in bulk to raise a site's numbers.                                    ##
+/// ##  It has no link to `plan` or `crawl`, whose visits carry made-up profiles.             ##
+/// ##                                                                                        ##
+/// ##  Why: whoever reads those numbers would be making decisions about visitors who do      ##
+/// ##  not exist. Owning the site doesn't change that. See docs/safety/RULES.md.             ##
+/// ##                                                                                        ##
+/// ############################################################################################
+namespace traffickit.visit
+
+/// How the visit appears in Google Analytics: source `traffickit`, medium `test`.
+priv const LABEL: str = "utm_source=traffickit&utm_medium=test&utm_campaign=delivery_check"
+
+/// How long the page's tags get to send after it has loaded.
+priv const SETTLE_MS: u64 = 6000
+priv const PAGE_TIMEOUT_MS: u64 = 30000
+
+/// Runs after the page: lists the Google Analytics requests the browser made for it.
+priv const READER: str = r#"JSON.stringify({title:document.title,
+hits:performance.getEntriesByType('resource').filter(e=>/\/g\/collect(\?|$)/.test(e.name)).map(e=>({url:e.name,status:e.responseStatus||0}))})"#
+
+/// One request to Google Analytics.
+@derive(std.Json)
+pub struct Hit {
+    pub url: str = "",
+    /// Google's answer; `0` when the browser is not allowed to see it, or the request failed.
+    pub status: u64 = 0,
+}
+
+/// What one visit did.
+@derive(std.Json)
+pub struct Seen {
+    pub title: str = "",
+    pub hits: Vec<Hit> = [],
+}
+
+/// `url` with the label added, keeping its own query and dropping its fragment.
+pub fn labelled(url: str) -> str {
+    let page = traffickit.crawl.strip_fragment(url)
+    let join = if page.contains("?") { "&" } else { "?" }
+    "${page}${join}${LABEL}"
+}
+
+/// Visits `url` once, as blood-browser itself and with no referrer.
+pub fn once(url: str) -> Seen
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { traffickit.tags.Error, std.sys.IoError } {
+    let parsed = std.url.parse(url) catch { std.Malformed { .. } => fail traffickit.tags.Error.BadUrl }
+    if parsed.scheme != "https" && parsed.scheme != "http" { fail traffickit.tags.Error.BadUrl }
+    let command = std.sys.command(traffickit.tags.browser_path())
+    command.args = [
+        "eval", "--json", "--script", READER, "--wait-until", "load",
+        "--delay-ms", "${SETTLE_MS}", "--timeout", "${PAGE_TIMEOUT_MS}", labelled(parsed.href()),
+    ]
+    command.timeout_ns = (PAGE_TIMEOUT_MS + SETTLE_MS + 10_000) * 1_000_000
+    let data = traffickit.tags.page_data(std.sys.Process.run_status(command)?.stdout)?
+    std.json.decode<Seen>(data) catch {
+        std.json.Bad => fail traffickit.tags.Error.Browser { message: "the page gave no report" }
+    }
+}
+
+test "a visit keeps its query, drops its fragment and carries the TrafficKit label" {
+    let plain = traffickit.visit.labelled("https://example.com/pricing")
+    assert plain == "https://example.com/pricing?utm_source=traffickit&utm_medium=test&utm_campaign=delivery_check"
+    let query = traffickit.visit.labelled("https://example.com/pricing?x=1#top")
+    assert query == "https://example.com/pricing?x=1&utm_source=traffickit&utm_medium=test&utm_campaign=delivery_check"
+}

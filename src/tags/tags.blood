@@ -1,0 +1,131 @@
+/// Opens one page in blood-browser as itself and reports which of its tags fire. The browser
+/// sends its own name, no referrer and no borrowed fingerprint. Analytics hits never leave: the
+/// recorder drops them, and only the page's host and the tag script host can be reached at all.
+namespace traffickit.tags
+
+/// The browser to run: `$BLOOD_BROWSER`, else the installer's folder, else the one on `PATH`.
+pub fn browser_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("BLOOD_BROWSER") is .Some(path) { return path }
+    let home = std.sys.Env.var("USERPROFILE") ?? (std.sys.Env.var("HOME") ?? "")
+    for name in ["blood-browser.exe", "blood-browser"] {
+        let path = std.path.join(home, ".blood-browser/${name}")
+        if !home.is_empty() && (std.sys.Fs.exists(path) ?? false) { return path }
+    }
+    "blood-browser"
+}
+
+/// The browser arguments for one check of `url`, whose host is `host`. `test_port` sends all
+/// traffic to a test proxy on this machine instead; `0` is the normal, closed setup.
+priv fn browser_args(url: str, host: str, test_port: u64) -> Vec<str> {
+    let args: Vec<str> = [
+        "eval", "--json", "--html", RECORDER, "--script", READER,
+        "--wait-until", "load", "--delay-ms", "${SETTLE_MS}", "--timeout", "${PAGE_TIMEOUT_MS}",
+    ]
+    let port = if test_port == 0 { DEAD_PROXY_PORT } else { test_port }
+    args.push("--proxy")
+    args.push("http://127.0.0.1:${port}")
+    if test_port == 0 {
+        args.push("--no-proxy")
+        args.push("${host},${TAG_SCRIPT_HOST}")
+    }
+    args.push(url.clone())
+    args
+}
+
+/// The text a page script returned, taken out of the browser's JSON answer.
+pub fn page_data(text: str) -> str fails { Error } {
+    let answer = std.json.decode<Envelope>(text) catch {
+        std.json.Bad => fail Error.Browser { message: "the browser gave no JSON answer" }
+    }
+    if answer.error is .Some(fault) { fail Error.Browser { message: "${fault.code}: ${fault.message}" } }
+    answer.data.clone()
+}
+
+/// Reads a tag check's answer. A page that never answered is a report with status `0`.
+priv fn parse_answer(text: str) -> Report fails { Error } {
+    let data = page_data(text)?
+    std.json.decode<Report>(data) catch {
+        std.json.Bad => fail Error.Browser { message: "the page gave no report" }
+    }
+}
+
+/// Opens `url` once and reports its tags.
+pub fn check(url: str, test_port: u64) -> Report
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError } {
+    let parsed = std.url.parse(url) catch { std.Malformed { .. } => fail Error.BadUrl }
+    if parsed.scheme != "https" && parsed.scheme != "http" { fail Error.BadUrl }
+    let command = std.sys.command(browser_path())
+    command.args = browser_args(parsed.href(), parsed.host, test_port)
+    command.timeout_ns = (PAGE_TIMEOUT_MS + SETTLE_MS + 10_000) * 1_000_000
+    // The exit code repeats what the JSON answer says, and the answer also says why.
+    parse_answer(std.sys.Process.run_status(command)?.stdout)?
+}
+
+/// The analytics hits the page tried to send.
+pub fn hits(report: Report) -> Vec<Request> {
+    report.requests.filter { r => r.hit }
+}
+
+priv fn param(url: str, key: str) -> str {
+    let parsed = std.url.parse(url) catch { std.Malformed { .. } => return "" }
+    let query = parsed.query ?? ""
+    std.url.query_param(query, key) catch { NotFound => "", std.Malformed { .. } => "" }
+}
+
+/// The tag ids the page asked Google's tag host for, whether or not they started.
+pub fn asked(report: Report) -> Vec<str> {
+    let ids: Vec<str> = []
+    let addresses = report.scripts.clone()
+    for r in report.requests { if r.how == "script" { addresses.push(r.url.clone()) } }
+    for address in addresses {
+        let parsed = std.url.parse(address) catch { std.Malformed { .. } => continue }
+        if parsed.host != TAG_SCRIPT_HOST { continue }
+        let id = param(address, "id")
+        if !id.is_empty() && !ids.contains(id) { ids.push(id) }
+    }
+    ids
+}
+
+/// The tags the page asked for that never started.
+pub fn missing(report: Report) -> Vec<str> {
+    asked(report).filter { id => !report.containers.contains(id) }
+}
+
+/// The rule behind every conclusion, proven in `TagVerdict.model/TagVerdict.lean`: a pass or a
+/// "no tags" is only possible for a page that answered with success and was finished.
+pub fn judge(answered: bool, status: u64, written: bool, started: bool, missing: bool) -> Verdict {
+    if !answered { return .NotLoaded }
+    if status < 200 || status > 299 { return .ServerError }
+    if !written { return .Unfinished }
+    if missing { return .DidNotStart }
+    if started { .Started } else { .NoTags }
+}
+
+/// What `report` allows us to say.
+pub fn verdict(report: Report) -> Verdict {
+    judge(report.error.is_empty() && report.status != 0, report.status, report.written,
+        !report.containers.is_empty(), !missing(report).is_empty())
+}
+
+/// The conclusion in words.
+pub fn explain(report: Report) -> str {
+    match verdict(report) {
+        .NotLoaded => "not checked: the page did not load${if report.error.is_empty() { "" } else { " (${report.error})" }}",
+        .ServerError => "not checked: the server answered ${report.status}, so this is not the real page",
+        .Unfinished => "not checked: the page had not finished when time ran out",
+        .DidNotStart => "problem: asked for but never started: ${std.text.join(missing(report), ", ")}",
+        .NoTags => "no tags: the finished page asks for none",
+        .Started => "ok: every tag the page asked for started",
+    }
+}
+
+/// One line for a hit: where it was going, for which tag, and its event name.
+pub fn describe(hit: Request) -> str {
+    let parsed = std.url.parse(hit.url) catch { std.Malformed { .. } => return hit.url.clone() }
+    let line = "${hit.how} ${parsed.host}${parsed.path}"
+    let tag = param(hit.url, "tid")
+    if !tag.is_empty() { line.push(" tag=${tag}") }
+    let event = param(hit.url, "en")
+    if !event.is_empty() { line.push(" event=${event}") }
+    line
+}
