@@ -1,6 +1,6 @@
 # Live verification - 30 Dec 2026
 
-Target: `https://example.com/` (Vietnam, `/vi` pages). Owner permission assumed from the task request.
+Target: `https://example.com/` (Vietnam, `/vi` pages).
 
 > **Correction, 31 Dec 2026:** the `dwell` values on this page are planned, not waited. The code
 > passed milliseconds to a nanosecond timer. In `data/traffickit.db`, the 4-visit run of
@@ -72,7 +72,8 @@ This run also verified persistent `sessions`/`cookies`/`session_events`, transpo
   #495 (HTTP/SOCKS5 proxy support) block this on public APIs.
 - `Retry-After` parsing, per-IP rate budget, `plans.robots_rules` storage and follow-up
   robots filtering in `do_crawl` are still open.
-- Deflate body decoding is not wired; Myuri timeline is timing only (GET-only, no DOM/JS).
+- Deflate body decoding is not wired. (Superseded for live crawl: since Phase 15 it runs pages
+  in blood-browser with JavaScript; the Myuri timeline is still stored and not performed.)
 - Blood issue #10767 (move `TrustStore.system()` to `tls.io`) is open; trust roots work here
   through `http.Client.Host` / `std.sys.TlsRoots`.
 

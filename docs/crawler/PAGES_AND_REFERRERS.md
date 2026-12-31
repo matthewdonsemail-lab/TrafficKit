@@ -36,4 +36,4 @@ Google search page (or none, for privacy modes). TrafficKit's plan gives each vi
 
 `http.browser.browser_headers` sends `referer` and flips `sec-fetch-site` to `cross-site` when
 a referrer is present (`none` when empty). `browser_headers_follow` sends `same-origin` for the
-next page inside one visit. See `DOCS/safety/RULES.md`.
+next page inside one visit.

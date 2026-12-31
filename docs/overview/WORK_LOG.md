@@ -170,8 +170,8 @@ file the CLI had to decode rather than rows a database could query. The store is
 ## Phase 10: Blood packages instead of hand-written helpers
 
 - Removed `src/script/` (a hand-written DOM over `web_js`, plus string patches to Google's
-  `gtm.js`), `h2_post`, and the `web_js` dependency. `crawl --live` is GET only and same host
-  again, as `docs/safety/RULES.md` says.
+  `gtm.js`), `h2_post`, and the `web_js` dependency. `crawl --live` was GET only and same host
+  again at this point. Phase 15 replaced that: live crawl now runs page JavaScript.
 - URLs: `src/crawl` parses and resolves through `std.url` (WHATWG), so `../`, `?query` links,
   default ports and host case are handled.
 - Sitemaps: Blood's `xml` scanner (new first-party dependency, no capabilities) decodes entities
@@ -239,6 +239,10 @@ file the CLI had to decode rather than rows a database could query. The store is
   HTTP 200, page JavaScript executed, one same-host page followed, state saved.
 - `src/browser` holds the argument builder, JSON answer reader and jar helpers with unit tests.
   A live crawl now needs blood-browser (same lookup as `tags` and `visit`).
+- Effect: because page scripts run, the site's analytics records each live crawl visit as a
+  Google organic visitor with the planned device and country. The visits carry no label.
+  Screen, memory, CPU, canvas, WebGL and time zone from the profile are not passed to the
+  browser, the behaviour steps are not performed, and planned start times are not used.
 
 ## Still open
 
@@ -250,5 +254,5 @@ file the CLI had to decode rather than rows a database could query. The store is
 - HPACK decoding/probing server not built; `hpack-server` can be used as the outside probe.
 - HTTP/3 (QPACK), cookie crumbs split into 20-byte pieces, and `proxy-authorization` scope per
   engine are not implemented.
-- MCP stdio transport, `robots.txt` check, and a source for live fingerprint updates remain
-  gaps as before.
+- MCP stdio transport, a `robots.txt` check on the links `crawl --live` follows (`plan` already
+  filters by it), and a source for live fingerprint updates remain gaps.

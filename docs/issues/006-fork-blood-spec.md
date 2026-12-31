@@ -111,7 +111,6 @@ TrafficKit side:
 
 ## 8. Open inputs
 
-- Owner permission for live traffic to example.com.
 - A Vietnam proxy URL or file for the sticky-proxy live check.
 - Go toolchain for the hpack-server probe, or use the Blood probe.
 

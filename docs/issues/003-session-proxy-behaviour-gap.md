@@ -1,5 +1,10 @@
 # Live crawl has one GET per visit, no cookies, no proxy affinity and no behaviour
 
+> **Status, 31 Dec 2026.** Partly out of date. `crawl --live` now keeps cookies per session,
+> waits the planned dwell, opens same-host follow-up pages in blood-browser with page
+> JavaScript running, and stops on 403/429. Still true: no proxy, and the planned
+> cursor/wheel/typing steps are not performed.
+
 ## Summary
 
 A planned visit stores a visitor id, dwell time, scroll percentage, pages-in-session and

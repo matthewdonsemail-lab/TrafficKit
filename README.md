@@ -1,12 +1,18 @@
 # TrafficKit
 
-**Browser-profile traffic planning in [Blood](https://github.com/anomalyco/blood).**
+**Drives browser traffic to a website, written in [Blood](https://github.com/anomalyco/blood).**
 
-TrafficKit is a Blood monorepo, laid out like `REPOS/CyberGTM` (one folder per area, types and
-constants in their own files, dotted namespaces, `schema.yaml`, `scripts/blood.ps1`), that keeps
-a fingerprint store, derives User Agent Profiles (UAPs), builds browser-faithful TLS / HTTP/2 /
-header identities, turns a site's pages into a random-order plan with Google referrers, and
-spreads the visits over hours with keyed BLAKE3.
+TrafficKit drives traffic to a website. `crawl --live` opens the site's pages in blood-browser
+under made-up browser profiles, with a Google search page as `Referer`, runs the page's
+JavaScript so the site's analytics counts each visit, and spaces the visits out over hours. The
+site's analytics reports them as Google organic visitors; nothing marks them as TrafficKit and
+none of them is a person. See `docs/overview/WHAT_IS_TRAFFICKIT.md` for exactly what is sent.
+
+It is a Blood monorepo, laid out like `REPOS/CyberGTM` (one folder per area, types and
+constants in their own files, dotted namespaces, `schema.yaml`, `scripts/blood.ps1`). It keeps
+a fingerprint store, derives User Agent Profiles (UAPs), builds TLS / HTTP/2 / header
+identities, turns a site's pages into a random-order plan with Google referrers, and paces the
+visits.
 
 It uses **Blood only**: the dependency list is Blood's own `http` and `sql` / `sql.sqlite`
 packages; `vendors/curl_cffi` and `vendors/browserforge` are reference clones whose browser
@@ -195,8 +201,10 @@ URL when you have one are in `DOCS/fingerprints/SOURCES.md`.
 - **Known gap:** live visits need blood-browser (`$BLOOD_BROWSER`, `~/.blood-browser`, or PATH).
   The custom TLS ClientHello / HTTP/2 preface built in `src/tls` and `src/h2` is not wired into
   the browser transport. HPACK header blocks are encoded per engine policy but sent as one
-  frame (split and DATA frame caps are stored on `HpackPolicy`, not applied yet). `robots.txt`
-  is not checked by `crawl --live`. These are stated in `schema.yaml` and the docs.
+  frame (split and DATA frame caps are stored on `HpackPolicy`, not applied yet). `plan` drops
+  pages `robots.txt` disallows; `crawl --live` does not check follow-up links against it.
+  Planned cursor/wheel/typing steps are stored but not performed, and planned start times are
+  not used (live visits go out at a fixed gap from now).
 
 ## Docs
 
@@ -215,10 +223,3 @@ URL when you have one are in `DOCS/fingerprints/SOURCES.md`.
 - `DOCS/pacing/CRYPTO_PACING.md`
 - `DOCS/schema/HOOKS_MCP_TOOLS.md`
 - `DOCS/libraries/NON_BLOOD_LIBRARIES.md`
-- `DOCS/safety/RULES.md`
-
-## Rules
-
-Use TrafficKit only on sites you own or have permission to test. Live crawl is opt-in, opens
-planned pages (with same-host links) in blood-browser so their JavaScript runs, and is marked in
-`schema.yaml` as not yet checking `robots.txt`. See `DOCS/safety/RULES.md`.

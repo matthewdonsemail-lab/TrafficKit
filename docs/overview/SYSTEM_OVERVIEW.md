@@ -121,30 +121,34 @@ enters the plan id and export only.
    `.json` -> legacy read-only decode; anything else -> `load_plan(plan_id)`.
 2. Dry run (default): print up to `limit` visits (0 = all), insert a `crawl.dry` run row, and
    stop. No network traffic.
-3. Live (`--live`): for each of the first `n` visits:
-   - find the fingerprint by `v.fingerprint_id` in the loaded store;
-   - resolve the exact profile built at plan time with `traffic.profile_for(plan, v.profile_id)`;
-     a missing profile marks the visit an error and skips it, never deriving a fresh one;
-   - create a Blood `http.CookieJar` for this visit/session, keyed from the plan seed and
-     visit number (`http.CookieJar.with_key`), and provide it with `http.Client.Cookies(jar)`;
-   - call `http.browser_headers(fp, uap, host, path, referer)` and pass those name/value
-     pairs as request headers to `http.Client.get(v.landing)`. The H2 header builder drops
-     connection-specific fields (`connection`, `keep-alive`, `proxy-connection`,
-     `transfer-encoding`, `upgrade`, `host`); `accept-encoding` follows the browser version
-     (zstd only for Chromium 123+, Gecko 126+, WebKit 17.4+);
-   - if `pages_in_session > 1` and the landing answered 2xx, read the HTML, extract same-host
-     links with `crawl.extract_links`, shuffle them with the plan seed, and GET up to
-     `pages_in_session - 1` pages through the same cookie jar with
-     `browser_headers_follow` (`sec-fetch-site: same-origin`, `Referer` = previous page);
-   - mark the visit `ok` with the landing HTTP status via `store.mark_visit` (note
-     `pages=N` when follow-up pages were fetched), print the line;
-   - on a client error the `?` exits `do_crawl` before `record_run`.
-   After the loop, insert a `crawl.live` run row with `note = plan.id`.
+3. Live (`--live`), `src/app/main.blood:282-395`:
+   - if the plan has a country, look up the machine's exit IP (`http.geo_lookup`); on a
+     country mismatch record `crawl.geo_reject` and send nothing;
+   - for each of the first `n` visits, in plan order, wait until `gap_ms(profiles, per_hours)`
+     has passed since the previous visit started (the planned `visits.at` times are not used);
+   - find the fingerprint by `v.fingerprint_id` and the exact profile with
+     `traffic.profile_for`; a missing profile marks the visit an error and skips it;
+   - `ensure_session` and load the session's stored cookies for the plan host;
+   - `browser.load(v.landing, fp, uap, v.referer, cookie, jar)`: runs
+     `blood-browser eval --json` with `--user-agent` (the profile's), `--language`,
+     `--viewport`, `Referer:` (the Google search URL), `Sec-CH-UA*` headers and the cookies.
+     The page's JavaScript runs, so its analytics tags fire. The browser reports status, title
+     and rendered links;
+   - save the jar's cookies for the session; on 403/429 mark the session `blocked`/
+     `rate_limited` for an hour and stop the whole run; on status 0 mark an error;
+   - sleep `behaviour.dwell_ms` and record the measured wait;
+   - if `pages_in_session > 1` and the landing answered 2xx, shuffle the rendered same-host
+     links and open up to `pages_in_session - 1` of them the same way, with the previous page
+     as `Referer` and the session's cookies, sleeping `behaviour.scroll_ms` after each;
+   - mark the visit `ok`/`http_error` with a note such as
+     `browser js waited=…ms steps=N (planned, not performed) pages=N cookies=true`.
+   After the loop, insert a `crawl.live` run row (`done` or `blocked`).
 
-Not done by `do_crawl` today: sending the TLS ClientHello profile, HTTP/2 preface/SETTINGS
-and HPACK block; a proxy layer or per-session IP affinity; waiting `dwell_min_ms`; scrolling;
-handling 403/429 with backoff; persisting cookies between runs; writing transport or session
-results beyond `state`, `http_status` and `note`. Issues 2 and 3 track these.
+Not done by `do_crawl` today: passing screen size, memory, CPU, touch points, canvas noise,
+WebGL strings or time zone to the browser; performing the cursor/wheel/typing steps; using the
+planned start times; sending the custom TLS ClientHello, HTTP/2 SETTINGS or HPACK policy (the
+browser uses its own); any proxy; `Retry-After` handling; robots checks on follow-up links.
+Nothing in a live visit identifies it as TrafficKit to the site or its analytics.
 
 ## 5. The browser identity stack
 

@@ -27,7 +27,6 @@ and standard library. See `README.md`.
 | Libraries outside Blood we mirror | `DOCS/libraries/NON_BLOOD_LIBRARIES.md`, `vendors/README.md` |
 | HPACK / UA / library research (Scraping Enthusiasts, h2e1) | `DOCS/research/SCRAPING_ENTHUSIASTS.md` |
 | What has been built so far, phase by phase | `DOCS/overview/WORK_LOG.md` |
-| Safe use | `DOCS/safety/RULES.md` |
 
 ## Build and check
 

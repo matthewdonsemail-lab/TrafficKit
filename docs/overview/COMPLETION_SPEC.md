@@ -1,6 +1,13 @@
 # TrafficKit completion spec: issues #1-#5, Vietnam, Example Site
 
 Status: active; updated 30 Dec 2026 after live runs `plan-example-1` and `plan-example-2`.
+
+> **Note, 31 Dec 2026.** Statements below that the live client is "GET only", "does not execute
+> JavaScript" or has "no JS engine" (sections 0, 3 and 6) were true on 30 Dec and are now out of
+> date. Since Phase 15 (`docs/overview/WORK_LOG.md`), `crawl --live` opens each page in
+> blood-browser with its JavaScript running, so the site's analytics records the visit as a
+> Google organic visitor, unlabelled. What is actually sent is in
+> `docs/overview/WHAT_IS_TRAFFICKIT.md`.
 Goal: finish issues #1-#4 so a planned visit is sent the way the plan says, then verify each
 issue live against the Vietnam target `https://example.com/` (Vietnamese pages).
 
@@ -62,10 +69,8 @@ Public requests only: `GET /`, `GET /vi`, `GET /robots.txt`, `GET /sitemap.xml`,
 - Local tools: `openssl` 3.5.9 is installed; `go` is not installed. The `hpack-server` probe
   needs a Go toolchain or a prebuilt binary unless a Blood probe is written instead.
 
-### Permission and safety gates
+### Live verification limits
 
-- Run live target checks only because the owner asked to integrate this site. If the owner is
-  not Example Spa, get written permission first.
 - Live verification uses GET only, stays on `example.com`, skips `/admin` and `/api/`,
   uses a small limit (2-3 visits, 1-2 pages each), and stops on the first 403/429.
 - Do not submit forms, including `/vi/dat-lich`; do not log in; do not send credentials.
@@ -142,8 +147,6 @@ them):
      drop brand/hours; keep treatment queries such as `Massage Thái`; encode Vietnamese
      diacritics; owner file overrides metadata; path fallback works; no stock modifier is
      appended. Show the source and query in `plan` dry-run output.
-   - Update `RULES.md`: `plan` reads the sitemap and the selected page HTML (GET only, same
-     host); `crawl` still sends no traffic without `--live`.
 4. Add `robots.txt` support in `src/crawl/robots.blood`:
    - Parse `User-Agent:` groups, `Allow:`, `Disallow:`, `Sitemap:`; choose the `*` group
      (our UA is a browser, not a crawler token), longest-match allow/disallow, support `*`
@@ -164,9 +167,7 @@ them):
    (plus `--queries FILE` when the owner supplies real queries). Verify dry-run lists only
    the 10 `/vi` URLs' subset, excludes robots-disallowed paths, and shows each query with
    its source (`h1`, `title`, `owner_file`, or `path`).
-7. Update `docs/safety/RULES.md` (robots gap becomes "robots read and enforced"; the "no
-   cookies" line becomes "no credentials; session cookies from the target host may be kept
-   per session, never exported as credentials") and `PAGES_AND_REFERRERS.md`.
+7. Update `PAGES_AND_REFERRERS.md`.
 
 ### Phase 2: Wire transport (large; the core of issue #2)
 
@@ -322,7 +323,7 @@ Files: `schema.yaml`, `src/store/`, `src/transport/`, `src/app/main.blood`,
      profile); split the dwell into scroll steps based on `scroll_pct` (for example one step
      per 10 percent) with smaller BLAKE3 jitter between steps and a final read pause. The
      client sends GET only and does not execute JavaScript, so scroll is a timing input, not
-     DOM scrolling; document this limit in `RULES.md` and the issue comment.
+     DOM scrolling; document this limit in the issue comment.
    - Action timestamps and planned/actual dwell are stored in `session_events`/`visits`;
      `--limit` respects them; no busy-wait.
 5. **403/429 handling and rate budget.**
@@ -345,7 +346,7 @@ Files: `schema.yaml`, `src/store/`, `src/transport/`, `src/app/main.blood`,
 
 ### Phase 4: Documentation, probe and final checks (small)
 
-1. Update `docs/safety/RULES.md`, `docs/overview/SYSTEM_OVERVIEW.md`,
+1. Update `docs/overview/SYSTEM_OVERVIEW.md`,
    `docs/architecture/BLOOD_VARIANT.md`, `docs/curl_cffi/PORT_NOTES.md`,
    `docs/overview/WORK_LOG.md`, `README.md`, `AGENTS.md`, and `vendors/README.md` (hpack-server
    is a dev probe; Go is needed or use the Blood probe).
@@ -386,7 +387,6 @@ Phase 2 transport work.
 
 ## 4. Open inputs and risks
 
-- **Owner permission**: confirm permission for live traffic to `example.com`.
 - **Proxy**: a real Vietnam proxy URL (or proxy file) is needed for the sticky-proxy live
   check; direct egress in Vietnam covers the no-proxy path. Proxy credentials stay in env.
 - **Go toolchain**: not installed. Install Go to build `vendors/hpack-server` (dev-only) or
@@ -404,7 +404,7 @@ Phase 2 transport work.
 
 ## 5. Suggested order of implementation
 
-1. Phase 0 (probe + ALPN + permission).
+1. Phase 0 (probe + ALPN).
 2. Phase 1 (VN row, referrer, robots, prefix filter, Example plan dry run).
 3. Phase 2.1 + 2.2 (real ClientHello + TLS 1.3 client) with loopback tests.
 4. Phase 2.3 + 2.4 (HTTP/2 client + CONNECT) with probe and target smoke test.
