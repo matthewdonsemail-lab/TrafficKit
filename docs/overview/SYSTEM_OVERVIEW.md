@@ -44,7 +44,12 @@ Two planes are separate:
 ## 2. Storage: tables and rows in `data/traffickit.db`
 
 The database has seven tables and four indexes. Foreign keys are declared in `schema.yaml`;
-SQLite runs with WAL and foreign keys on (`sql.sqlite.Open` in `src/app/main.blood`).
+SQLite runs with WAL and foreign keys on while a command has the file open (`sql.sqlite.Open` in
+`src/app/main.blood`), and the file is left in rollback mode when it closes (`traffickit.store.rest`).
+
+On Windows Blood's SQLite keeps an exclusive lock for as long as a writer has the file open. So `crawl`
+opens the database only around each save (`src/store/live.blood`), and other commands and programs can
+use it meanwhile. A lock file beside the database, `.traffickit.db.crawl.lock`, allows one crawl at a time.
 
 | Table | Row struct | Holds | Key columns |
 |---|---|---|---|

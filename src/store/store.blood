@@ -278,6 +278,13 @@ pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
     } catch { _ => 0i64 }
 }
 
+/// Leaves the file in rollback mode before it is closed. In WAL mode another program that only
+/// reads it, even an idle one, holds a lock that keeps Blood's writer out on Windows.
+/// Best effort: when somebody is reading right now, the next command does it.
+pub fn rest() needs { sql.sqlite.Sqlite } {
+    let _ = (try sql.sqlite.Sqlite.pragma_exec("journal_mode = DELETE")).ok()
+}
+
 /// True when the fingerprints table has no rows.
 pub fn is_empty() -> bool needs { sql.Db } fails { sql.Error } {
     ensure_schema()?

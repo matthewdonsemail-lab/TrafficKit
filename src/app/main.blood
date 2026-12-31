@@ -279,8 +279,23 @@ fn do_proxies(file: str, db: str) -> u8
     0
 }
 
+/// Runs `do_crawl` unless a crawl is already using this database: two at once would send visits
+/// twice and go past the rate cap. The lock goes with the process, however it ends.
+fn crawl_alone(plan: str, proxy_url: str, proxy_file: str, limit: u64, profiles: u64, per_hours: u64, db: str) -> u8
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client, http.HostLookup }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error, http.ClientError } {
+    if std.path.parent_view(db) is .Some(dir) { if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? } }
+    let .Some(lock) = std.sys.Fs.try_lock_path("${db}.crawl")? else {
+        std.sys.Stdio.eprintln("a crawl is already running on ${db}; wait for it to end or stop it first")
+        return 1
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    do_crawl(plan, proxy_url, proxy_file, limit, profiles, per_hours, db)?
+    0
+}
+
 fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, profiles: u64, per_hours: u64, db: str)
-    needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, sql.Db, http.Client, http.HostLookup }
+    needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, http.Client, http.HostLookup }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error, http.ClientError } {
     let .Some(gap) = traffickit.pacing.gap_ms(profiles, per_hours) else {
         say("--profiles and --per-hours must be at least 1, and --per-hours at most 8760; a crawl always has a cap")?
@@ -288,19 +303,22 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
     }
     let now = seconds()
     let plan = if plan_path == "latest" {
-        let id = traffickit.store.latest_plan_id()? ?? {
+        let id = traffickit.store.live.latest_plan_id(db)? ?? {
             say("no plan in the store; run `traffickit plan ...` first")?
             return
         }
-        traffickit.store.load_plan(id)?
+        traffickit.store.live.load_plan(db, id)?
     } else if plan_path.ends_with(".json") {
         // Legacy export: read-only fallback for old plan JSON files.
         let text = read_text(plan_path.clone())?
         std.json.decode<traffickit.traffic.Plan>(text)?
     } else {
-        traffickit.store.load_plan(plan_path.clone())?
+        traffickit.store.live.load_plan(db, plan_path.clone())?
     }
-    let store = load_or_seed_store()?
+    let store = provide { sql.sqlite.Open(db, .{ busy_ms: traffickit.store.live.BUSY_MS }) } {
+        defer traffickit.store.rest()
+        load_or_seed_store()?
+    }
     let total = plan.visits.len()
     let n = if limit == 0 || limit > total { total } else { limit }
     say("rate cap: ${profiles} profiles per ${per_hours}h, at least ${gap}ms between visits")?
@@ -320,7 +338,7 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
         },
     }
     let cli_requested = !proxy_url_arg.trim().is_empty() || !proxy_file.is_empty()
-    let stored_rows: Vec<traffickit.store.ProxyRow> = if cli_requested { [] } else { traffickit.store.load_proxies()? }
+    let stored_rows: Vec<traffickit.store.ProxyRow> = if cli_requested { [] } else { traffickit.store.live.load_proxies(db)? }
     if cli_requested && loaded_pool.is_empty() {
         say("proxy pool supplied but has no usable entries; no target request sent")?
         return
@@ -356,8 +374,8 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
         if loaded_pool.is_empty() {
             loaded_pool
         } else {
-            traffickit.store.save_proxies(loaded_pool.clone())?
-            let refreshed = traffickit.store.refresh_proxy_states(loaded_pool.clone())?
+            traffickit.store.live.save_proxies(db, loaded_pool.clone())?
+            let refreshed = traffickit.store.live.refresh_proxy_states(db, loaded_pool.clone())?
             say("proxy pool: ${loaded_pool.len()} proxies configured")?
             refreshed
         }
@@ -377,7 +395,7 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
         ip_geo = "${gi.ip} ${gi.country} ${gi.timezone}".clone()
         say("exit geo: ${ip_geo}")?
         if gi.country != plan.country {
-            traffickit.store.record_run("crawl.geo_reject", plan.seed, now, seconds(), "blocked", plan.id.clone())?
+            traffickit.store.live.record_run(db, "crawl.geo_reject", plan.seed, now, seconds(), "blocked", plan.id.clone())?
             say("geo mismatch: plan needs ${plan.country}, exit is ${gi.country}; no target request sent")?
             return
         }
@@ -399,7 +417,7 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
         let uap = match traffickit.traffic.profile_for(plan.clone(), v.profile_id.clone()) {
             .Some(p) => p,
             .None => {
-                traffickit.store.mark_visit(plan.id.clone(), v.n, "error", 0, "no stored profile ${v.profile_id}", "", "tcp", "", ip_geo.clone())?
+                traffickit.store.live.mark_visit(db, plan.id.clone(), v.n, "error", 0, "no stored profile ${v.profile_id}", "", "tcp", "", ip_geo.clone())?
                 say("  #${v.n} skipped: profile ${v.profile_id} is not in the plan")?
                 continue
             },
@@ -409,19 +427,19 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
         let proxy_url = "".clone()
         let visit_geo = direct_geo.clone()
         if proxied {
-            let bound = traffickit.store.session_proxy_id(v.session.clone())?
+            let bound = traffickit.store.live.session_proxy_id(db, v.session.clone())?
             let chosen = traffickit.proxy.ProxyEntry {}
             if bound is .Some(pid) {
                 match traffickit.proxy.find(pool.clone(), pid.clone()) {
                     .Some(e) => { chosen = e },
                     .None => {
-                        traffickit.store.mark_visit(plan.id.clone(), v.n, "error", 0, "session proxy ${pid} is not in the configured pool; no target request sent", "", "proxy", pid.clone(), direct_geo_str.clone())?
+                        traffickit.store.live.mark_visit(db, plan.id.clone(), v.n, "error", 0, "session proxy ${pid} is not in the configured pool; no target request sent", "", "proxy", pid.clone(), direct_geo_str.clone())?
                         say("  #${v.n} skipped: session proxy ${pid} is not in the configured pool; no target request sent")?
                         continue
                     },
                 }
                 if !traffickit.proxy.available(chosen.clone(), tick) {
-                    traffickit.store.mark_visit(plan.id.clone(), v.n, "error", 0, "session proxy ${chosen.label} is cooling down; stays bound", "", "proxy", chosen.label.clone(), direct_geo_str.clone())?
+                    traffickit.store.live.mark_visit(db, plan.id.clone(), v.n, "error", 0, "session proxy ${chosen.label} is cooling down; stays bound", "", "proxy", chosen.label.clone(), direct_geo_str.clone())?
                     say("  #${v.n} skipped: session proxy ${chosen.label} is cooling down and stays bound")?
                     continue
                 }
@@ -430,7 +448,7 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
                 match traffickit.proxy.select(pool.clone(), v.session.clone(), want_proxy_country.clone(), tick) {
                     .Some(e) => { chosen = e },
                     .None => {
-                        traffickit.store.mark_visit(plan.id.clone(), v.n, "error", 0, "no compatible available proxy for country ${want_proxy_country}; no target request sent", "", "proxy", "", "")?
+                        traffickit.store.live.mark_visit(db, plan.id.clone(), v.n, "error", 0, "no compatible available proxy for country ${want_proxy_country}; no target request sent", "", "proxy", "", "")?
                         say("  #${v.n} skipped: no compatible available proxy for ${want_proxy_country}; no target request sent")?
                         continue
                     },
@@ -449,8 +467,8 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
                         geo_cache.push(gi.clone())
                     },
                     .None => {
-                        traffickit.store.mark_proxy_blocked(proxy_id.clone(), "error", tick + 300, tick)?
-                        traffickit.store.mark_visit(plan.id.clone(), v.n, "error", 0, "proxy ${proxy_label} exit geo lookup failed; no target request sent", "", "proxy", proxy_label.clone(), "")?
+                        traffickit.store.live.mark_proxy_blocked(db, proxy_id.clone(), "error", tick + 300, tick)?
+                        traffickit.store.live.mark_visit(db, plan.id.clone(), v.n, "error", 0, "proxy ${proxy_label} exit geo lookup failed; no target request sent", "", "proxy", proxy_label.clone(), "")?
                         say("  #${v.n} skipped: proxy ${proxy_label} exit geo lookup failed; no target request sent")?
                         continue
                     },
@@ -463,60 +481,60 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
             let want_country = std.text.ascii_upper_str(want.clone())
             let session_country = if observed.country.is_empty() { v.country.clone() } else { observed.country.clone() }
             let session_tz = if observed.timezone.is_empty() { fp.timezone.clone() } else { observed.timezone.clone() }
-            traffickit.store.ensure_session(plan.id.clone(), v.session.clone(), v.visitor.clone(), v.fingerprint_id.clone(), v.profile_id.clone(), proxy_id.clone(), observed.ip.clone(), session_country.clone(), session_tz.clone(), now)?
+            traffickit.store.live.ensure_session(db, plan.id.clone(), v.session.clone(), v.visitor.clone(), v.fingerprint_id.clone(), v.profile_id.clone(), proxy_id.clone(), observed.ip.clone(), session_country.clone(), session_tz.clone(), now)?
             if !want_country.is_empty() && got_country != want_country {
                 let got = if observed.country.is_empty() { "unknown" } else { observed.country.clone() }
-                traffickit.store.set_session_state(v.session.clone(), "blocked", 0, "proxy geo mismatch: needs ${want}, exit is ${got}")?
-                traffickit.store.mark_visit(plan.id.clone(), v.n, "error", 0, "proxy geo mismatch: needs ${want}, proxy exit is ${got}; no target request sent", "", "proxy", proxy_label.clone(), "${observed.ip} ${observed.country} ${observed.timezone}".clone())?
+                traffickit.store.live.set_session_state(db, v.session.clone(), "blocked", 0, "proxy geo mismatch: needs ${want}, exit is ${got}")?
+                traffickit.store.live.mark_visit(db, plan.id.clone(), v.n, "error", 0, "proxy geo mismatch: needs ${want}, proxy exit is ${got}; no target request sent", "", "proxy", proxy_label.clone(), "${observed.ip} ${observed.country} ${observed.timezone}".clone())?
                 say("  #${v.n} skipped: proxy ${proxy_label} exit is ${got}, plan needs ${want}; no target request sent")?
                 continue
             }
             visit_geo = observed.clone()
-            traffickit.store.mark_proxy_used(proxy_id.clone(), tick)?
+            traffickit.store.live.mark_proxy_used(db, proxy_id.clone(), tick)?
         } else {
-            traffickit.store.ensure_session(plan.id.clone(), v.session.clone(), v.visitor.clone(), v.fingerprint_id.clone(), v.profile_id.clone(), "", direct_geo.ip.clone(), v.country.clone(), fp.timezone.clone(), now)?
+            traffickit.store.live.ensure_session(db, plan.id.clone(), v.session.clone(), v.visitor.clone(), v.fingerprint_id.clone(), v.profile_id.clone(), "", direct_geo.ip.clone(), v.country.clone(), fp.timezone.clone(), now)?
         }
         let visit_geo_str = "${visit_geo.ip} ${visit_geo.country} ${visit_geo.timezone}".clone()
-        let cookie = traffickit.store.session_cookies(v.session.clone(), plan.host.clone())?
-        traffickit.store.record_event(v.session.clone(), now, v.landing.clone(), "page", "", "start")?
+        let cookie = traffickit.store.live.session_cookies(db, v.session.clone(), plan.host.clone())?
+        traffickit.store.live.record_event(db, v.session.clone(), now, v.landing.clone(), "page", "", "start")?
         // Live crawl opens each planned page in blood-browser, so the page's JavaScript runs.
         let jar = traffickit.browser.jar_path("${plan.seed}-${v.n}-${std.sys.Clock.now()}")
         let page = traffickit.browser.load(v.landing.clone(), fp.clone(), uap.clone(), v.referer.clone(), cookie.clone(), jar.clone(), proxy_url.clone())
         for c in traffickit.browser.read_jar(jar.clone(), plan.host.clone()) {
-            traffickit.store.save_cookie(v.session.clone(), plan.host.clone(), c.name, c.value, now)?
+            traffickit.store.live.save_cookie(db, v.session.clone(), plan.host.clone(), c.name, c.value, now)?
         }
         traffickit.browser.remove_jar(jar)
         let status = page.status
-        let cookie = traffickit.store.session_cookies(v.session.clone(), plan.host.clone())?
+        let cookie = traffickit.store.live.session_cookies(db, v.session.clone(), plan.host.clone())?
         let safe_error = traffickit.proxy.scrub(page.error.clone(), proxy_url.clone())
         if status == 403 || status == 429 {
             let sstate = if status == 429 { "rate_limited" } else { "blocked" }
-            traffickit.store.set_session_state(v.session.clone(), sstate.clone(), tick + 3600, "stopped on ${status}")?
+            traffickit.store.live.set_session_state(db, v.session.clone(), sstate.clone(), tick + 3600, "stopped on ${status}")?
             if !proxy_id.is_empty() {
-                traffickit.store.mark_proxy_blocked(proxy_id.clone(), sstate.clone(), tick + 3600, tick)?
+                traffickit.store.live.mark_proxy_blocked(db, proxy_id.clone(), sstate.clone(), tick + 3600, tick)?
             }
-            traffickit.store.record_event(v.session.clone(), now, v.landing.clone(), sstate.clone(), "${status}", "stop")?
-            traffickit.store.mark_visit(plan.id.clone(), v.n, "blocked", status, "stopped on ${status}", "browser", if proxied { "blood-browser+proxy" } else { "blood-browser" }, proxy_label.clone(), visit_geo_str.clone())?
+            traffickit.store.live.record_event(db, v.session.clone(), now, v.landing.clone(), sstate.clone(), "${status}", "stop")?
+            traffickit.store.live.mark_visit(db, plan.id.clone(), v.n, "blocked", status, "stopped on ${status}", "browser", if proxied { "blood-browser+proxy" } else { "blood-browser" }, proxy_label.clone(), visit_geo_str.clone())?
             stopped = true
             say("  #${v.n} ${status} ${v.landing} (stopped: rate limit or block)")?
             break
         }
         if status == 407 && !proxy_id.is_empty() {
-            traffickit.store.mark_proxy_blocked(proxy_id.clone(), "error", tick + 300, tick)?
-            traffickit.store.record_event(v.session.clone(), now, v.landing.clone(), "proxy_error", "407", "proxy ${proxy_label} auth required")?
-            traffickit.store.mark_visit(plan.id.clone(), v.n, "error", status, "proxy ${proxy_label}: 407 auth required; no target request sent", "browser", if proxied { "blood-browser+proxy" } else { "blood-browser" }, proxy_label.clone(), visit_geo_str.clone())?
+            traffickit.store.live.mark_proxy_blocked(db, proxy_id.clone(), "error", tick + 300, tick)?
+            traffickit.store.live.record_event(db, v.session.clone(), now, v.landing.clone(), "proxy_error", "407", "proxy ${proxy_label} auth required")?
+            traffickit.store.live.mark_visit(db, plan.id.clone(), v.n, "error", status, "proxy ${proxy_label}: 407 auth required; no target request sent", "browser", if proxied { "blood-browser+proxy" } else { "blood-browser" }, proxy_label.clone(), visit_geo_str.clone())?
             say("  #${v.n} proxy ${proxy_label} auth required (407); no target request sent")?
             continue
         }
         if status == 0 {
             if !proxy_id.is_empty() {
-                traffickit.store.mark_proxy_blocked(proxy_id.clone(), "error", tick + 300, tick)?
-                traffickit.store.record_event(v.session.clone(), now, v.landing.clone(), "proxy_error", "error", "proxy ${proxy_label} transport failure")?
-                traffickit.store.mark_visit(plan.id.clone(), v.n, "error", 0, "proxy ${proxy_label}: ${safe_error}", "", "proxy", proxy_label.clone(), visit_geo_str.clone())?
+                traffickit.store.live.mark_proxy_blocked(db, proxy_id.clone(), "error", tick + 300, tick)?
+                traffickit.store.live.record_event(db, v.session.clone(), now, v.landing.clone(), "proxy_error", "error", "proxy ${proxy_label} transport failure")?
+                traffickit.store.live.mark_visit(db, plan.id.clone(), v.n, "error", 0, "proxy ${proxy_label}: ${safe_error}", "", "proxy", proxy_label.clone(), visit_geo_str.clone())?
                 say("  #${v.n} proxy error (${proxy_label}): ${safe_error}")?
                 continue
             }
-            traffickit.store.mark_visit(plan.id.clone(), v.n, "error", 0, safe_error.clone(), "", "blood-browser", "", visit_geo_str.clone())?
+            traffickit.store.live.mark_visit(db, plan.id.clone(), v.n, "error", 0, safe_error.clone(), "", "blood-browser", "", visit_geo_str.clone())?
             say("  #${v.n} transport error: ${safe_error}")?
             continue
         }
@@ -526,7 +544,7 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
             let wait_from = std.sys.Clock.now()
             std.sys.Clock.sleep(std.time.millis(v.behaviour.dwell_ms.to_i64()))
             waited_ms = (std.sys.Clock.now() - wait_from) / 1_000_000
-            traffickit.store.record_event(v.session.clone(), now, v.landing.clone(), "dwell", "${waited_ms}", "measured; planned ${v.behaviour.dwell_ms}")?
+            traffickit.store.live.record_event(db, v.session.clone(), now, v.landing.clone(), "dwell", "${waited_ms}", "measured; planned ${v.behaviour.dwell_ms}")?
         }
         // Follow same-host links from the rendered DOM, using the same session cookies and proxy.
         let fun_pages: u64 = 1
@@ -549,57 +567,57 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
                 let next_jar = traffickit.browser.jar_path("${plan.seed}-${v.n}-${k}-${std.sys.Clock.now()}")
                 let next_page = traffickit.browser.load(next.clone(), fp.clone(), uap.clone(), prev.clone(), current_cookie.clone(), next_jar.clone(), proxy_url.clone())
                 for c in traffickit.browser.read_jar(next_jar.clone(), plan.host.clone()) {
-                    traffickit.store.save_cookie(v.session.clone(), plan.host.clone(), c.name, c.value, now)?
+                    traffickit.store.live.save_cookie(db, v.session.clone(), plan.host.clone(), c.name, c.value, now)?
                 }
                 traffickit.browser.remove_jar(next_jar)
-                current_cookie = traffickit.store.session_cookies(v.session.clone(), plan.host.clone())?
+                current_cookie = traffickit.store.live.session_cookies(db, v.session.clone(), plan.host.clone())?
                 if next_page.status == 403 || next_page.status == 429 {
                     let sstate = if next_page.status == 429 { "rate_limited" } else { "blocked" }
-                    traffickit.store.set_session_state(v.session.clone(), sstate.clone(), tick + 3600, "follow-up ${next_page.status}")?
+                    traffickit.store.live.set_session_state(db, v.session.clone(), sstate.clone(), tick + 3600, "follow-up ${next_page.status}")?
                     if !proxy_id.is_empty() {
-                        traffickit.store.mark_proxy_blocked(proxy_id.clone(), sstate.clone(), tick + 3600, tick)?
+                        traffickit.store.live.mark_proxy_blocked(db, proxy_id.clone(), sstate.clone(), tick + 3600, tick)?
                     }
-                    traffickit.store.record_event(v.session.clone(), now, next.clone(), sstate.clone(), "${next_page.status}", "follow-up stop")?
+                    traffickit.store.live.record_event(db, v.session.clone(), now, next.clone(), sstate.clone(), "${next_page.status}", "follow-up stop")?
                     stopped = true
                     say("  #${v.n} follow-up ${next_page.status} ${next} (stopped: rate limit or block)")?
                     break
                 }
                 if next_page.status == 407 && !proxy_id.is_empty() {
-                    traffickit.store.mark_proxy_blocked(proxy_id.clone(), "error", tick + 300, tick)?
-                    traffickit.store.record_event(v.session.clone(), now, next.clone(), "proxy_error", "407", "proxy ${proxy_label} follow-up auth required")?
+                    traffickit.store.live.mark_proxy_blocked(db, proxy_id.clone(), "error", tick + 300, tick)?
+                    traffickit.store.live.record_event(db, v.session.clone(), now, next.clone(), "proxy_error", "407", "proxy ${proxy_label} follow-up auth required")?
                     say("  #${v.n} follow-up proxy ${proxy_label} auth required (407)")?
                     follow_err = true
                     break
                 }
                 if next_page.status == 0 && !proxy_id.is_empty() {
                     let next_err = traffickit.proxy.scrub(next_page.error.clone(), proxy_url.clone())
-                    traffickit.store.mark_proxy_blocked(proxy_id.clone(), "error", tick + 300, tick)?
-                    traffickit.store.record_event(v.session.clone(), now, next.clone(), "proxy_error", "error", "proxy ${proxy_label} follow-up transport failure")?
+                    traffickit.store.live.mark_proxy_blocked(db, proxy_id.clone(), "error", tick + 300, tick)?
+                    traffickit.store.live.record_event(db, v.session.clone(), now, next.clone(), "proxy_error", "error", "proxy ${proxy_label} follow-up transport failure")?
                     say("  #${v.n} follow-up proxy error (${proxy_label}): ${next_err}")?
                     follow_err = true
                     break
                 }
-                traffickit.store.record_event(v.session.clone(), now, next.clone(), "page", "${next_page.status}", "follow-up")?
+                traffickit.store.live.record_event(db, v.session.clone(), now, next.clone(), "page", "${next_page.status}", "follow-up")?
                 fun_pages += 1
                 prev = next.clone()
                 if v.behaviour.scroll_ms > 0 {
                     let scroll_from = std.sys.Clock.now()
                     std.sys.Clock.sleep(std.time.millis(v.behaviour.scroll_ms.to_i64()))
                     let scrolled_ms = (std.sys.Clock.now() - scroll_from) / 1_000_000
-                    traffickit.store.record_event(v.session.clone(), now, next.clone(), "scroll", "${scrolled_ms}", "measured; planned ${v.behaviour.scroll_ms}")?
+                    traffickit.store.live.record_event(db, v.session.clone(), now, next.clone(), "scroll", "${scrolled_ms}", "measured; planned ${v.behaviour.scroll_ms}")?
                 }
             }
         }
         let follow_tail = if follow_err { "; follow-up proxy failure" } else { "" }
         let note = "browser js waited=${waited_ms}ms planned=${v.behaviour.dwell_ms}ms steps=${v.behaviour.steps.len()} (planned, not performed) pages=${fun_pages} cookies=${current_cookie.len() > 0}${follow_tail}"
         let state = if follow_err { "error" } else if status >= 200 && status < 400 { "ok" } else { "http_error" }
-        traffickit.store.mark_visit(plan.id.clone(), v.n, state, status, note, "browser", if proxied { "blood-browser+proxy" } else { "blood-browser" }, proxy_label.clone(), visit_geo_str.clone())?
+        traffickit.store.live.mark_visit(db, plan.id.clone(), v.n, state, status, note, "browser", if proxied { "blood-browser+proxy" } else { "blood-browser" }, proxy_label.clone(), visit_geo_str.clone())?
         mut_sent += 1
         let via = if proxy_label.is_empty() { "" } else { " via proxy ${proxy_label}" }
         if fun_pages > 1 { say("  #${v.n} ${status} browser-js${via} ${v.landing} (+${fun_pages - 1} same-host pages, waited ${waited_ms}ms of ${v.behaviour.dwell_ms}ms planned)")? } else { say("  #${v.n} ${status} browser-js${via} ${v.landing} (waited ${waited_ms}ms of ${v.behaviour.dwell_ms}ms planned)")? }
     }
     let run_state = if stopped { "blocked" } else { "done" }
-    traffickit.store.record_run("crawl.live", plan.seed, now, seconds(), run_state, plan.id.clone())?
+    traffickit.store.live.record_run(db, "crawl.live", plan.seed, now, seconds(), run_state, plan.id.clone())?
     say("sent ${mut_sent} of ${total} visits in blood-browser (page JavaScript executed); state saved in ${db}")?
 }
 
@@ -660,8 +678,7 @@ fn db_path(cmd: Cmd) -> Option<str> {
         .Plan { db, .. } => .Some(db.clone()),
         .Crawl { db, .. } => .Some(db.clone()),
         .Proxies { db, .. } => .Some(db.clone()),
-        .Tls { .. } | .Pages { .. } => .Some(traffickit.store.DB_PATH.clone()),
-        .Tags { .. } | .Visit { .. } | .Version => .None,
+        .Tls { .. } | .Pages { .. } | .Tags { .. } | .Visit { .. } | .Version => .None,
     }
 }
 
@@ -675,7 +692,7 @@ fn run(cmd: Cmd) -> u8
         .Tls { profile_name, host } => { do_tls(profile_name, host)?; 0 },
         .Pages { file, url, html, json } => { do_pages(file, url, html, json)?; 0 },
         .Plan { target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief, db } => { do_plan(target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief, db)?; 0 },
-        .Crawl { plan, proxy_url, proxy_file, limit, profiles, per_hours, db } => { do_crawl(plan, proxy_url, proxy_file, limit, profiles, per_hours, db)?; 0 },
+        .Crawl { plan, proxy_url, proxy_file, limit, profiles, per_hours, db } => crawl_alone(plan, proxy_url, proxy_file, limit, profiles, per_hours, db)?,
         .Proxies { file, db } => do_proxies(file, db)?,
         .Tags { url, json, test_port } => do_tags(url, json, test_port)?,
         .Visit { url } => do_visit(url)?,
@@ -687,6 +704,10 @@ fn run(cmd: Cmd) -> u8
 fn finish(cmd: Cmd) -> u8
     needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, sql.Db, http.Client, http.HostLookup } {
     try { run(cmd)? } catch {
+        sql.Error.Busy => {
+            std.sys.Stdio.eprintln(DB_BUSY)
+            1
+        },
         e => {
             std.sys.Stdio.eprintln("command failed")
             1
@@ -706,7 +727,23 @@ pub fn main() -> u8 fails { std.sys.IoError, sql.Error } {
                 std.sys.Stdio.eprintln("no database at ${db}")
                 return 1
             }
-            provide { sql.sqlite.Open(db, .{}) } { finish(cmd) }
+            // A crawl runs for hours, so it opens the database only around each save.
+            if cmd is .Crawl { .. } { return provide { sql.sqlite.Memory } { finish(cmd) } }
+            try {
+                provide { sql.sqlite.Open(db, .{}) } {
+                    defer traffickit.store.rest()
+                    finish(cmd)
+                }
+            } catch {
+                sql.Error.Busy => {
+                    std.sys.Stdio.eprintln(DB_BUSY)
+                    1
+                },
+                e => {
+                    std.sys.Stdio.eprintln("could not open the database at ${db}")
+                    1
+                },
+            }
         } else {
             // Nothing here touches the real file, so these cannot wait for it or fail on it.
             provide { sql.sqlite.Memory } { finish(cmd) }

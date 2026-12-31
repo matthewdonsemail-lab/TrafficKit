@@ -1,0 +1,144 @@
+/// Store calls for a command that runs for hours, such as `crawl`. Each one opens the database,
+/// does its work and closes it again.
+///
+/// Blood's SQLite holds an exclusive lock on the file for as long as a writer has it open on
+/// Windows, in every journal mode, so a crawl that kept it open would shut every other command out.
+namespace traffickit.store.live
+
+/// How long a save waits for another program to let go of the database.
+pub const BUSY_MS: u64 = 60_000
+
+pub fn latest_plan_id(db: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.latest_plan_id()?
+    }
+}
+
+pub fn load_plan(db: str, plan_id: str) -> traffickit.traffic.Plan needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.load_plan(plan_id)?
+    }
+}
+
+pub fn load_proxies(db: str) -> Vec<traffickit.store.ProxyRow> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.load_proxies()?
+    }
+}
+
+pub fn save_proxies(db: str, entries: Vec<traffickit.proxy.ProxyEntry>) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.save_proxies(entries)?
+    }
+}
+
+pub fn refresh_proxy_states(db: str, entries: Vec<traffickit.proxy.ProxyEntry>) -> Vec<traffickit.proxy.ProxyEntry>
+    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.refresh_proxy_states(entries)?
+    }
+}
+
+pub fn record_run(db: str, kind: str, seed: u64, started_at: i64, ended_at: i64, state: str, note: str)
+    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.record_run(kind, seed, started_at, ended_at, state, note)?
+    }
+}
+
+pub fn mark_visit(db: str, plan_id: str, n: u64, state: str, http_status: u64, note: str, http_version: str, transport: str, proxy_label: str, ip_geo: str)
+    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.mark_visit(plan_id, n, state, http_status, note, http_version, transport, proxy_label, ip_geo)?
+    }
+}
+
+pub fn ensure_session(db: str, plan_id: str, session_id: str, visitor: str, fingerprint_id: str, profile_id: str,
+                      proxy_id: str, exit_ip: str, country: str, timezone: str, now: i64)
+    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.ensure_session(plan_id, session_id, visitor, fingerprint_id, profile_id, proxy_id, exit_ip, country, timezone, now)?
+    }
+}
+
+pub fn session_proxy_id(db: str, session_id: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.session_proxy_id(session_id)?
+    }
+}
+
+pub fn set_session_state(db: str, session_id: str, state: str, blocked_until: i64, note: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.set_session_state(session_id, state, blocked_until, note)?
+    }
+}
+
+pub fn mark_proxy_used(db: str, id: str, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.mark_proxy_used(id, now)?
+    }
+}
+
+pub fn mark_proxy_blocked(db: str, id: str, state: str, blocked_until: i64, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.mark_proxy_blocked(id, state, blocked_until, now)?
+    }
+}
+
+pub fn save_cookie(db: str, session_id: str, host: str, name: str, value: str, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.save_cookie(session_id, host, name, value, now)?
+    }
+}
+
+pub fn session_cookies(db: str, session_id: str, host: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.session_cookies(session_id, host)?
+    }
+}
+
+pub fn record_event(db: str, session_id: str, at: i64, url: str, kind: str, value: str, note: str)
+    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.record_event(session_id, at, url, kind, value, note)?
+    }
+}
+
+/// True when nobody holds the database at `path`. Looking puts the file back in WAL mode.
+priv fn free(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    try { provide { sql.sqlite.Open(path, .{ busy_ms: 0 }) } { true } } catch { _ => false }
+}
+
+test "a live save lets go of the database and leaves it where an idle reader does no harm" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("tk-live")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = "${std.r#test.TempDir.path(tmp)}/t.db"
+        traffickit.store.live.record_run(db, "crawl.live", 1, 1, 2, "done", "first")?
+        // Bytes 18 and 19 of the header are 2 for WAL and 1 for a rollback journal.
+        let head = std.sys.Fs.read(db)?
+        assert head[18] == 1u8 && head[19] == 1u8
+        traffickit.store.live.record_run(db, "crawl.live", 1, 3, 4, "done", "second")?
+        provide { sql.sqlite.Open(db, .{}) } {
+            assert sql.scalar<i64>("SELECT count(*) FROM runs", [])? == 2
+            // While a writer has it, nobody else gets in; that is what a crawl must not do for hours.
+            assert !traffickit.store.live.free(db)
+        }
+        assert traffickit.store.live.free(db)
+    }
+}

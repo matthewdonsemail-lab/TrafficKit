@@ -12,3 +12,5 @@ traffickit
 data/traffickit.db
 data/traffickit.db-wal
 data/traffickit.db-shm
+data/traffickit.db-journal
+data/.traffickit.db.crawl.lock
