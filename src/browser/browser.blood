@@ -1,0 +1,186 @@
+/// Loads one planned page in blood-browser with its JavaScript executed, using the visit's
+/// planned fingerprint, user-agent profile, referrer, cookies and viewport.
+namespace traffickit.browser
+
+priv fn cookie_values(cookie: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if cookie.is_empty() { return out }
+    for part in std.text.split(cookie.clone(), ";") {
+        let pair = part.trim().clone()
+        if !pair.is_empty() && pair.contains("=") { out.push(pair) }
+    }
+    out
+}
+
+/// The browser arguments for one page load. `jar_path` receives the updated cookie jar.
+pub fn eval_args(url: str, fp: traffickit.fingerprint.Fingerprint, uap: traffickit.profile.UserAgentProfile,
+                 referer: str, cookie: str, jar_path: str) -> Vec<str> {
+    let args: Vec<str> = [
+        "eval", "--json", "--script", READER,
+        "--wait-until", "load", "--delay-ms", "${JS_DELAY_MS}",
+        "--timeout", "${PAGE_TIMEOUT_MS}",
+    ]
+    if !jar_path.is_empty() {
+        args.push("--cookie-jar")
+        args.push(jar_path.clone())
+    }
+    let ua = if !uap.user_agent.is_empty() { uap.user_agent.clone() } else { fp.user_agent.clone() }
+    if !ua.is_empty() {
+        args.push("--user-agent")
+        args.push(ua)
+    }
+    let language = if !fp.accept_language.is_empty() { fp.accept_language.clone() } else { fp.locale.clone() }
+    if !language.is_empty() {
+        args.push("--language")
+        args.push(language)
+    }
+    if uap.viewport_w > 0 && uap.viewport_h > 0 {
+        args.push("--viewport")
+        args.push("${uap.viewport_w}x${uap.viewport_h}")
+    }
+    if !referer.is_empty() {
+        args.push("-H")
+        args.push("Referer: ${referer}")
+    }
+    if !fp.sec_ch_ua.is_empty() {
+        args.push("-H")
+        args.push("Sec-CH-UA: ${fp.sec_ch_ua}")
+        if !fp.sec_ch_ua_mobile.is_empty() {
+            args.push("-H")
+            args.push("Sec-CH-UA-Mobile: ${fp.sec_ch_ua_mobile}")
+        }
+        if !fp.sec_ch_ua_platform.is_empty() {
+            args.push("-H")
+            args.push("Sec-CH-UA-Platform: ${fp.sec_ch_ua_platform}")
+        }
+    }
+    for pair in cookie_values(cookie) {
+        args.push("-b")
+        args.push(pair.clone())
+    }
+    args.push(url.clone())
+    args
+}
+
+/// A unique cookie-jar path for one page load.
+pub fn jar_path(tag: str) -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("TEMP") ?? (std.sys.Env.var("TMP") ?? (std.sys.Env.var("TMPDIR") ?? "."))
+    std.path.join(base, "traffickit-cookie-${tag}.json")
+}
+
+/// Reads the browser's JSON answer.
+pub fn parse_answer(text: str) -> Page {
+    let answer = std.json.decode<Envelope>(text) catch {
+        std.json.Bad => return Page { error: "the browser gave no JSON answer" }
+    }
+    if answer.error is .Some(fault) {
+        return Page {
+            status: 0,
+            url: answer.url,
+            title: answer.title,
+            links: [],
+            error: "${fault.code}: ${fault.message}",
+        }
+    }
+    let snapshot = std.json.decode<Snapshot>(answer.data.clone()) catch {
+        std.json.Bad => return Page {
+            status: answer.status,
+            url: answer.url,
+            title: answer.title,
+            links: [],
+            error: "the page gave no browser report",
+        }
+    }
+    Page {
+        status: answer.status,
+        url: answer.url,
+        title: answer.title,
+        links: snapshot.links,
+        error: "",
+    }
+}
+
+/// Loads `url` in blood-browser, letting the page's scripts run, and reports what it saw.
+/// A missing browser or a browser error is returned in `error`, never as a failed command.
+pub fn load(url: str, fp: traffickit.fingerprint.Fingerprint, uap: traffickit.profile.UserAgentProfile,
+            referer: str, cookie: str, jar: str) -> Page
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let command = std.sys.command(traffickit.tags.browser_path())
+    command.args = eval_args(url, fp, uap, referer, cookie, jar)
+    command.timeout_ns = (PAGE_TIMEOUT_MS + JS_DELAY_MS + 10_000) * 1_000_000
+    let output = try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { .. } => return Page { error: "could not run blood-browser; install it or set BLOOD_BROWSER to its path" },
+    }
+    parse_answer(output.stdout)
+}
+
+priv fn host_matches(domain: str, host: str) -> bool {
+    domain == host || domain == ".${host}"
+}
+
+/// Cookies for `host` from a JSON cookie-jar text.
+pub fn jar_cookies(text: str, host: str) -> Vec<CookiePair> {
+    let entries = std.json.decode<Vec<JarCookie>>(text) catch {
+        std.json.Bad => return [],
+    }
+    let out: Vec<CookiePair> = []
+    for e in entries {
+        if e.name.is_empty() || !host_matches(e.domain.clone(), host.clone()) { continue }
+        out.push(CookiePair { name: e.name.clone(), value: e.value.clone() })
+    }
+    out
+}
+
+/// Cookies for `host` from the jar at `path`; empty when the file was not written.
+pub fn read_jar(path: str, host: str) -> Vec<CookiePair> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path.clone()) ?? false) { return [] }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return [],
+    }
+    jar_cookies(text, host)
+}
+
+/// Removes a temporary cookie-jar file if it exists.
+pub fn remove_jar(path: str) needs { std.sys.Fs } {
+    if std.sys.Fs.exists(path.clone()) ?? false {
+        let _ = try { std.sys.Fs.remove(path)? } catch { _ => () }
+    }
+}
+
+test "crawl browser args replay the planned profile, referrer and cookies" {
+    let store = traffickit.fingerprint.synth(4, 24, 1000)
+    let fp = store.fingerprints[0].clone()
+    let uap = traffickit.profile.derive(fp.clone(), 3)
+    let args = eval_args("https://example.com/page", fp.clone(), uap.clone(), "https://www.google.com/search?q=x", "a=1; b=2", "jar.json")
+    assert args[0] == "eval"
+    assert !args.contains("--no-javascript")
+    assert !args.contains("--no-js")
+    let ua_at = args.find_index({ a => a == "--user-agent" }) ?? 0
+    assert args[ua_at + 1] == uap.user_agent
+    let ref_at = args.find_index({ a => a == "Referer: https://www.google.com/search?q=x" }) ?? 0
+    assert ref_at > 0
+    assert args.contains("a=1") && args.contains("b=2")
+    let vp = "${uap.viewport_w}x${uap.viewport_h}"
+    assert args.contains(vp)
+    assert args[args.len() - 1] == "https://example.com/page"
+}
+
+test "the browser report carries status, title, rendered links and failures" {
+    let ok = r#"{"url":"https://example.com/","status":200,"title":"Home","content_type":"application/json","data":"{\"links\":[\"https://example.com/a\",\"https://example.com/b\"]}","request_id":"1"}"#
+    let page = parse_answer(ok)
+    assert page.status == 200 && page.title == "Home"
+    assert page.links.len() == 2 && page.links[0] == "https://example.com/a"
+    assert page.error == ""
+    let bad = r#"{"error":{"code":"timeout","message":"no answer"},"request_id":"1"}"#
+    let failed = parse_answer(bad)
+    assert failed.status == 0 && failed.error == "timeout: no answer"
+    assert parse_answer("not json").error == "the browser gave no JSON answer"
+}
+
+test "the cookie jar keeps only cookies for the target host" {
+    let jar = r#"[{"name":"sid","value":"abc","domain":"example.com","path":"/"},{"name":"track","value":"x","domain":".ads.test","path":"/"},{"name":"other","value":"y","domain":".example.com","path":"/"}]"#
+    let kept = jar_cookies(jar, "example.com")
+    assert kept.len() == 2
+    assert kept[0].name == "sid" && kept[0].value == "abc"
+    assert kept[1].name == "other"
+}

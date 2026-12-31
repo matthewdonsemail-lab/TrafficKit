@@ -333,19 +333,19 @@ actions:
       note: "the plan is data; nothing is sent by this action"
 
   - name: crawlPlan
-    meantToDo: "send the visits of a saved plan with browser-ordered headers through the Blood HTTP client"
-    entry: src/app/main.blood -> do_crawl, src/http/browser.blood
+    meantToDo: "open the visits of a saved plan in blood-browser with the planned profile and page JavaScript running"
+    entry: src/app/main.blood -> do_crawl, src/browser/browser.blood
     run: "traffickit crawl {plan} --live --limit {limit} --profiles {profiles} --per-hours {per_hours}"
     tablesTouched: [visits, runs]
     constraints:
       dryRunByDefault: true
       liveRequiresFlag: true
-      getOnly: true
-      oneHostOnly: true
+      plannedNavigationOnly: true
+      pageJavaScriptRuns: true
       noFormsNoAuth: true
       respectsRobotsTxt: false
       profileCapPerRun: true
-      note: "live requests use pkg/http (Blood's own HTTP client); the custom TLS ClientHello builder is not yet wired into the socket layer, see DOCS/curl_cffi/PORT_NOTES.md"
+      note: "live visits need blood-browser ($BLOOD_BROWSER, ~/.blood-browser, or PATH); page scripts and their resource/analytics requests run as the page asks. The custom TLS ClientHello builder is still not wired into a socket layer, see DOCS/curl_cffi/PORT_NOTES.md"
 
   - name: checkTags
     meantToDo: "open one of your own pages in blood-browser as itself and show which tags fire"

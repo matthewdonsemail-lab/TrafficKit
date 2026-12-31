@@ -227,10 +227,23 @@ file the CLI had to decode rather than rows a database could query. The store is
 - `visit` keeps its label (`utm_source=traffickit&utm_medium=test&utm_campaign=delivery_check`)
   and its single-visit restriction; the label logic now has a test.
 
+## Phase 15: live crawl runs page JavaScript
+
+- `crawl --live` now opens each planned visit (and same-host follow-up) in blood-browser instead
+  of sending a raw `http.H2Socket` GET. The planned user agent, viewport, Accept-Language,
+  Sec-CH-UA headers, referrer and session cookies are passed to the browser; page scripts run.
+- Rendered `document.links` drive same-host follow-ups, and the browser cookie jar updates the
+  session cookie rows after each page. HTTP status, 403/429 stop handling, dwell waits and visit
+  state are kept.
+- Checked with `plan https://becomeafish.com --count 1` and `crawl latest --live --limit 1`:
+  HTTP 200, page JavaScript executed, one same-host page followed, state saved.
+- `src/browser` holds the argument builder, JSON answer reader and jar helpers with unit tests.
+  A live crawl now needs blood-browser (same lookup as `tags` and `visit`).
+
 ## Still open
 
 - Wire the custom ClientHello, HTTP/2 preface and HPACK blocks into a real socket transport
-  (live `crawl --live` still uses Blood `pkg/http` with browser headers only).
+  (`crawl --live` now goes through blood-browser; the custom transport is still not wired).
 - Frame-level header-block split cap and DATA frame caps from the budget set are stored in
   `HpackPolicy` but not yet applied to outgoing frames (they matter when a block or upload
   exceeds one frame; the encoder currently emits one frame).
