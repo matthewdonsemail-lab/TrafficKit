@@ -10,6 +10,7 @@ pub const TOOL_PAGES_LIST: str = "pagesList"
 pub const TOOL_TRAFFIC_PLAN: str = "trafficPlan"
 pub const TOOL_TRAFFIC_CRAWL: str = "trafficCrawl"
 pub const TOOL_PROXIES_LIST: str = "proxiesList"
+pub const TOOL_PROXIES_STORE: str = "proxiesStore"
 pub const TOOL_TAGS_CHECK: str = "tagsCheck"
 pub const TOOL_VISIT_ONCE: str = "visitOnce"
 
@@ -19,6 +20,8 @@ pub const ACTION_SCOPE_FINGERPRINTS: str = "scopeFingerprints"
 pub const ACTION_DISCOVER_PAGES: str = "discoverPages"
 pub const ACTION_PLAN_TRAFFIC: str = "planTraffic"
 pub const ACTION_CRAWL_PLAN: str = "crawlPlan"
+pub const ACTION_LIST_PROXIES: str = "listProxies"
+pub const ACTION_STORE_PROXIES: str = "storeProxies"
 pub const ACTION_CHECK_TAGS: str = "checkTags"
 
 // Hook event names defined by schema.yaml.

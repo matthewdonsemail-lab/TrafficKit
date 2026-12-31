@@ -174,6 +174,7 @@ tables:
       last_at: {type: integer}
 
   cookies:
+    primary_key: [session_id, host, name]
     columns:
       session_id: {type: text, ref: sessions.id}
       host: {type: text}
@@ -217,15 +218,19 @@ indexes:
   - "CREATE INDEX visits_plan ON visits(plan_id, at)"
   - "CREATE INDEX visits_fingerprint ON visits(fingerprint_id)"
   - "CREATE INDEX referrers_plan ON referrers(plan_id)"
+  - "CREATE INDEX sessions_plan ON sessions(plan_id)"
+  - "CREATE INDEX session_events_session ON session_events(session_id, at)"
 
 # MCP tools. Each tool maps to one CLI entry point in src/app/main.blood.
 # `required` drives the argument check; `command` is the CLI call the tool wraps.
+# In `command`, `--flag {prop}` is left out when the prop is not given, and `[--flag]` is a
+# switch that is written only when the boolean prop of that name is true. Every prop appears.
 mcp:
   tools:
     fingerprintsSummary:
       required: [country]
       props: {country: string, browser: string, device: string, json: boolean}
-      command: "traffickit fingerprints --country {country} --browser {browser} --device {device}"
+      command: "traffickit fingerprints --country {country} --browser {browser} --device {device} [--json]"
     fingerprintsRefresh:
       required: [seed]
       props: {seed: integer, count: integer, from: string}
@@ -241,11 +246,11 @@ mcp:
     pagesList:
       required: [file]
       props: {file: string, url: string, html: boolean, json: boolean}
-      command: "traffickit pages {file} --url {url}"
+      command: "traffickit pages {file} --url {url} [--html] [--json]"
     trafficPlan:
       required: [target, sitemap]
       props: {target: string, sitemap: string, pages: string, prefix: string, queries: string, count: integer, country: string, browser: string, device: string, hours: integer, start: integer, seed: integer, out: string, brief: boolean}
-      command: "traffickit plan {target} --sitemap {sitemap} --count {count} --country {country} --hours {hours} --seed {seed} --out {out}"
+      command: "traffickit plan {target} --sitemap {sitemap} --pages {pages} --prefix {prefix} --queries {queries} --count {count} --country {country} --browser {browser} --device {device} --hours {hours} --start {start} --seed {seed} --out {out} [--brief]"
     trafficCrawl:
       required: [plan]
       props: {plan: string, proxy_url: string, proxy_file: string, limit: integer, profiles: integer, per_hours: integer, db: string}
@@ -254,10 +259,14 @@ mcp:
       required: []
       props: {db: string}
       command: "traffickit proxies --db {db}"
+    proxiesStore:
+      required: [file]
+      props: {file: string, db: string}
+      command: "traffickit proxies {file} --db {db}"
     tagsCheck:
       required: [url]
       props: {url: string, json: boolean}
-      command: "traffickit tags {url}"
+      command: "traffickit tags {url} [--json]"
     visitOnce:
       required: [url]
       props: {url: string}
@@ -360,6 +369,18 @@ actions:
     constraints:
       readOnly: true
       neverPrintsSecrets: true
+
+  - name: storeProxies
+    meantToDo: "store a proxy pool file (label|url|country|sticky_key lines) in the proxies table for later crawls, without sending traffic; a proxy already stored keeps its health state"
+    entry: src/app/main.blood -> do_proxies, src/proxy/proxy.blood
+    run: "traffickit proxies {file} --db {db}"
+    writes: data/traffickit.db (SQLite table proxies)
+    tablesTouched: [proxies]
+    constraints:
+      neverCallsNetwork: true
+      proxyCredentialsNeverStored: true
+      neverPrintsSecrets: true
+      note: "an env:NAME entry is stored as that reference and NAME has to be set when storing; a raw URL is stored only as runtime:LABEL, which a later crawl cannot use"
 
   - name: checkTags
     meantToDo: "open one of your own pages in blood-browser as itself and show which tags fire"
