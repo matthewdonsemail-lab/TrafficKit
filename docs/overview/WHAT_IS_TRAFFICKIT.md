@@ -31,8 +31,7 @@ It is a Blood monorepo laid out like REPOS/CyberGTM (one folder per area, dotted
    example `https://www.google.com.vn/search?q=...&hl=vi`), the page URL unchanged as landing
    (no `utm_*`), and a start time spread over `--hours` with keyed BLAKE3 jitter. Every visit
    is written to the `visits` table.
-5. **`crawl` sends the visits.** Without `--live` it only prints them. With `--live`, for each
-   visit it:
+5. **`crawl` sends the visits.** For each visit it:
    - checks the machine's exit IP country against the plan country and stops before any
      request if they differ;
    - opens the landing page in blood-browser with the profile's user agent, `Accept-Language`,
@@ -51,16 +50,16 @@ It is a Blood monorepo laid out like REPOS/CyberGTM (one folder per area, dotted
    itself, with no referrer, and labels it `utm_source=traffickit&utm_medium=test`. `tags`
    checks that a page's analytics tags fire and drops the hits. Neither uses plans or profiles.
 
-## What the live visit does not do
+## What the crawl does not do
 
-- The planned start times (`visits.at`) are not used. `crawl --live` sends the visits in plan
-  order, one every `--per-hours * 3600 / --profiles` seconds, starting now.
+- The planned start times (`visits.at`) are not used. `crawl` sends the visits in plan order,
+  one every `--per-hours * 3600 / --profiles` seconds, starting now.
 
 - The planned screen size, memory, CPU, touch points, canvas noise, WebGL strings and time zone
   are stored but not passed to the browser. Only user agent, language, viewport and client
   hints are.
-- The planned cursor, wheel, click and typing steps (`visits.behaviour`) are stored and printed
-  in the dry run but not performed. The visit note says `(planned, not performed)`.
+- The planned cursor, wheel, click and typing steps (`visits.behaviour`) are stored but not
+  performed. The visit note says `(planned, not performed)`.
 - The custom TLS ClientHello and HTTP/2/HPACK encoder in `src/tls` and `src/h2` are not used on
   the wire; blood-browser's own TLS and HTTP/2 are.
 - No proxy is used. The visits leave from the machine's own IP address.
@@ -78,8 +77,8 @@ It is a Blood monorepo laid out like REPOS/CyberGTM (one folder per area, dotted
 | Sitemap/HTML page discovery, robots filtering, page-metadata queries, shuffle | Works, covered by tests |
 | Google search referrer (no UTM on the landing) | Works, covered by tests |
 | Keyed BLAKE3 pacing over hours | Works, covered by tests |
-| Plan build, summary, dry-run crawl | Works, run from the CLI |
-| Live crawl | Works in blood-browser: page JavaScript runs, cookies per session, dwell wait, same-host follow-up pages, stop on 403/429, exit-IP geo check |
+| Plan build and summary | Works, run from the CLI |
+| Crawl | Works in blood-browser: page JavaScript runs, cookies per session, dwell wait, same-host follow-up pages, stop on 403/429, exit-IP geo check |
 | Behaviour timeline (cursor, wheel, typing) | Planned and stored; not performed |
 | GitHub Actions fingerprint refresh | Workflow written; refreshes the store on GitHub |
 | MCP server transport | Tools defined in `schema.yaml`; no stdio server built |
@@ -87,6 +86,6 @@ It is a Blood monorepo laid out like REPOS/CyberGTM (one folder per area, dotted
 
 ## What the visits do to a site's numbers
 
-A live crawl adds visits to the site's analytics that it reports as Google organic visitors,
+A crawl adds visits to the site's analytics that it reports as Google organic visitors,
 with made-up devices and countries. They cannot be filtered out afterwards, because nothing
 marks them. The site's traffic reports include these visits.

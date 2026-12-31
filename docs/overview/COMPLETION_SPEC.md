@@ -4,7 +4,7 @@ Status: active; updated 30 Dec 2026 after live runs `plan-example-1` and `plan-e
 
 > **Note, 31 Dec 2026.** Statements below that the live client is "GET only", "does not execute
 > JavaScript" or has "no JS engine" (sections 0, 3 and 6) were true on 30 Dec and are now out of
-> date. Since Phase 15 (`docs/overview/WORK_LOG.md`), `crawl --live` opens each page in
+> date. Since Phase 15 (`docs/overview/WORK_LOG.md`), `crawl` opens each page in
 > blood-browser with its JavaScript running, so the site's analytics records the visit as a
 > Google organic visitor, unlabelled. What is actually sent is in
 > `docs/overview/WHAT_IS_TRAFFICKIT.md`.
@@ -19,7 +19,7 @@ Done and live-verified:
 - Phase 1: VN country row, `www.google.com.vn` referrer + `hl=vi`, `--prefix /vi`, robots
   parser and filtering, page-metadata queries, owner `--queries` file, `query_source` stored
   in `referrers` and `visits`, no UTM markers.
-- Live transport (part of Phase 2): `crawl --live` sends GET over Blood TLS 1.3 + HTTP/2
+- Live transport (part of Phase 2): `crawl` sends GET over Blood TLS 1.3 + HTTP/2
   (`http.H2Socket`, ALPN `h2`) with browser headers, session cookies, decoded `gzip`/`br`/
   `zstd` bodies, and same-host link following. Live evidence: 10/10 `/vi` pages returned
   `200 h2`; second run followed 4 and 3 same-host pages with zero errors.
@@ -45,7 +45,7 @@ New findings and blockers:
 - Blood issue #10767 (move `TrustStore.system()` to `tls.io`) and #7888 are open; trust
   roots work on this Windows host via `std.sys.TlsRoots` under `http.Client.Host`.
 - Remaining gaps: CONNECT/sticky proxy, `Retry-After` parsing + per-IP rate budget,
-  `plans.robots_rules` storage for dry-run/live agreement, follow-up robots filtering in
+  `plans.robots_rules` storage so plan and crawl agree, follow-up robots filtering in
   `do_crawl`, deflate body decoding, Myuri timeline recorded only as timing (GET-only, no
   DOM/JS), and Myuri real-link click targets beyond same-host follow order.
 
@@ -146,14 +146,14 @@ them):
    - Tests: extract metadata from a real Example `/vi` HTML fixture; pick the `h1` phrase;
      drop brand/hours; keep treatment queries such as `Massage Thái`; encode Vietnamese
      diacritics; owner file overrides metadata; path fallback works; no stock modifier is
-     appended. Show the source and query in `plan` dry-run output.
+     appended. Show the source and query in `plan` output.
 4. Add `robots.txt` support in `src/crawl/robots.blood`:
    - Parse `User-Agent:` groups, `Allow:`, `Disallow:`, `Sitemap:`; choose the `*` group
      (our UA is a browser, not a crawler token), longest-match allow/disallow, support `*`
      and `$` in rules; empty `Disallow` allows all.
    - `is_allowed(path) -> bool`.
    - Fetch robots for the target origin in `do_plan` and `do_crawl` (plain GET, same host),
-     store the chosen rules in the plan (`plans.robots_rules` text) so dry-run and live agree.
+     store the chosen rules in the plan (`plans.robots_rules` text) so plan and crawl agree.
    - Filter plan pages and live follow-up links through `is_allowed`; never fetch `/admin`
      or `/api/`.
    - Tests with the real Example robots text and tricky cases (`/api/`, `/api`, `/admin/x`,
@@ -164,7 +164,7 @@ them):
    `--country VN` selects VN fixtures through the existing country filter.
 6. Example plan command (documented, not hardcoded):
    `traffickit plan https://example.com/ --sitemap https://example.com/sitemap.xml --country VN --prefix /vi --count 5 --hours 2 --seed <seed>`
-   (plus `--queries FILE` when the owner supplies real queries). Verify dry-run lists only
+   (plus `--queries FILE` when the owner supplies real queries). Verify `plan` lists only
    the 10 `/vi` URLs' subset, excludes robots-disallowed paths, and shows each query with
    its source (`h1`, `title`, `owner_file`, or `path`).
 7. Update `PAGES_AND_REFERRERS.md`.
@@ -257,7 +257,7 @@ succeeds in a live smoke test and returns `200` after the HTTP/2 layer is added.
 - Tests: loopback CONNECT proxy that tunnels to a loopback TLS/H2 server; assert the
   ClientHello and HTTP/2 frames arrive unchanged through the tunnel; proxy 407 fails cleanly.
 
-#### 2.5 Store transport results and wire into `crawl --live`
+#### 2.5 Store transport results and wire into `crawl`
 
 - `schema.yaml` and `src/store/types.blood`: add to `visits`: `http_version` (text, default
   `''`), `transport` (text, default `''`, values `tcp`/`connect`), `proxy_label` (text,
@@ -277,7 +277,7 @@ succeeds in a live smoke test and returns `200` after the HTTP/2 layer is added.
    `h2e1_ifynsny_c` (WebKit).
 2. hpack-server replay: feed the captured HPACK block and check `fp`/budget fields match the
    claimed engine and no `0x45` path byte appears.
-3. Live target: `crawl --live --limit 2` on the VN plan; expect `200`, `http_version = h2`,
+3. Live target: `crawl --limit 2` on the VN plan; expect `200`, `http_version = h2`,
    `transport = tcp` (direct) and then `connect` through the test proxy; body contains
    Vietnamese page HTML; certificate verification on.
 4. Comment evidence on issue #2 and close it when all boxes are checked.
@@ -358,7 +358,7 @@ Files: `schema.yaml`, `src/store/`, `src/transport/`, `src/app/main.blood`,
 4. Final checks: `blood check`, `blood test`, `blood build -o traffickit.exe`, Lean model check,
    and the PDD plan check after the work is committed (commit-pinned links need a commit; do
    not commit unless the owner asks).
-5. Run a final dry run (`crawl latest`) and show the plan; then one limited live run.
+5. Show the latest plan (`plan` output or the stored plan); then one limited live crawl.
 
 ### Phase 5: Myuri behaviour plans (issue #5)
 
@@ -372,15 +372,15 @@ Files: `src/behaviour/` (`rng`, `profile`, `wheel`, `cursor`, `keyboard`, `plan`
    trajectories and full Markov typer are follow-ups.
 3. Attach `VisitBehaviour` to every planned visit: viewport moves, wheel scroll events to
    the planned `scroll_pct`, a link click, dwell and total milliseconds. Store it as JSON in
-   `visits.behaviour` (schema and migration fallback), and show it in dry run.
+   `visits.behaviour` (schema and migration fallback), and include it in the plan summary.
 4. Read the real HTML for selected pages at plan time (`src/crawl/seo.blood`): extract title,
    description and same-host links with their viewport boxes. Use those links as cursor
    and click targets instead of the static page list alone.
-5. Execute the timeline during `crawl --live`: sleep the step gaps, scroll to the target,
+5. Execute the timeline during `crawl`: sleep the step gaps, scroll to the target,
    click a real internal link, record actual steps/scroll/dwell in SQLite; keep the timeline
    driver-agnostic (`move`, `click`, `wheel`, `press`, `evaluate`) for a future browser driver.
 6. Verify on the Example `/vi` plan: each visit has move/scroll/click/dwell steps covering
-   `scroll_pct`, targets are real internal `/vi` links, and a dry run shows the timeline.
+   `scroll_pct`, targets are real internal `/vi` links, and the plan summary shows the timeline.
 
 Status: steps 1-3 are done in this pass (issue 5); steps 4-6 remain open and overlap with
 Phase 2 transport work.
@@ -405,7 +405,7 @@ Phase 2 transport work.
 ## 5. Suggested order of implementation
 
 1. Phase 0 (probe + ALPN).
-2. Phase 1 (VN row, referrer, robots, prefix filter, Example plan dry run).
+2. Phase 1 (VN row, referrer, robots, prefix filter, Example plan build).
 3. Phase 2.1 + 2.2 (real ClientHello + TLS 1.3 client) with loopback tests.
 4. Phase 2.3 + 2.4 (HTTP/2 client + CONNECT) with probe and target smoke test.
 5. Phase 2.5 + 2.6 (store, live crawl wiring, issue #2 verification).

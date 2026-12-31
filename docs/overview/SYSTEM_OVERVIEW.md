@@ -22,8 +22,8 @@ research and the open issues see [BEST_PRACTICES.md](../research/BEST_PRACTICES.
                        plans, pages, referrers, visits, profiles, runs
                                  │  crawl latest | crawl <plan-id> | crawl old.json
                                  ▼
-                 dry run: print visits, record runs row
-                 --live:  http.Client.get(landing, headers) -> mark visits row
+                 blood-browser.load(landing, planned profile, cookies)
+                 -> follow rendered same-host links -> mark visits row
                                  │
                                  ▼
                        target website (same-host pages)
@@ -37,8 +37,9 @@ Two planes are separate:
   JSON is import/export only (`--from`, `--json`, `--out`, legacy plan files).
 - **Request plane:** `src/http/browser.blood` builds browser headers, an HTTP/1.1 request
   text and an HTTP/2 request object (`build_request`: preface + pseudo-header order + HPACK
-  block). `src/tls` models curl_cffi TLS profiles and computes JA3/JA4. Today only the header
-  pairs reach the network, through `http.Client.get`. See issue 2.
+  block). `src/tls` models curl_cffi TLS profiles and computes JA3/JA4. `crawl` opens pages in
+  blood-browser with the planned user agent, language, viewport, client hints, referrer and
+  cookies; the custom header/TLS/H2 stack is still a model. See issue 2.
 
 ## 2. Storage: tables and rows in `data/traffickit.db`
 
@@ -53,7 +54,7 @@ SQLite runs with WAL and foreign keys on (`sql.sqlite.Open` in `src/app/main.blo
 | `pages` | `PageRow` | Distinct landing pages of a plan in order of first use. | `id` autoincrement; `plan_id` -> plans.id; ord, url, path |
 | `referrers` | `ReferrerRow` | One referrer row per visit (not deduplicated). | `id` autoincrement; `plan_id`; country, google_domain, query, referer, landing |
 | `visits` | `VisitRow` | One planned or sent visit. Denormalised: carries a snapshot of the fingerprint and profile fields so a plan can be replayed without joining. | `seq` autoincrement PK; `plan_id` + `n`; at; session, visitor; page, landing, referer, query, source; fingerprint_id, profile_id, country; state, http_status, note; browser, os, device, user_agent, tls_profile, ja3, ja4; viewport/screen, touch_points, canvas_noise; dwell_min_ms, dwell_max_ms, scroll_pct, pages_in_session, bounce_pct |
-| `runs` | `RunRow` | Audit log of store and crawl work. | `id` autoincrement; kind (`fingerprints.refresh`, `plan.create`, `crawl.dry`, `crawl.live`); seed, started_at, ended_at, state, note (plan id or source) |
+| `runs` | `RunRow` | Audit log of store and crawl work. | `id` autoincrement; kind (`fingerprints.refresh`, `plan.create`, `crawl.live`, `crawl.geo_reject`); seed, started_at, ended_at, state, note (plan id or source) |
 
 Indexes: `fingerprints_country(country, browser)`, `visits_plan(plan_id, at)`,
 `visits_fingerprint(fingerprint_id)`, `referrers_plan(plan_id)`.
@@ -115,16 +116,14 @@ enters the plan id and export only.
 
 ## 4. How traffic is sent (`crawl`)
 
-`do_crawl(plan_path, live, limit)`:
+`do_crawl(plan_path, limit, profiles, per_hours)`:
 
 1. Resolve the plan: `latest` -> `store.latest_plan_id()` + `load_plan`; a value ending in
    `.json` -> legacy read-only decode; anything else -> `load_plan(plan_id)`.
-2. Dry run (default): print up to `limit` visits (0 = all), insert a `crawl.dry` run row, and
-   stop. No network traffic.
-3. Live (`--live`), `src/app/main.blood:282-395`:
-   - if the plan has a country, look up the machine's exit IP (`http.geo_lookup`); on a
-     country mismatch record `crawl.geo_reject` and send nothing;
-   - for each of the first `n` visits, in plan order, wait until `gap_ms(profiles, per_hours)`
+2. If the plan has a country, look up the machine's exit IP (`http.geo_lookup`); on a country
+   mismatch record `crawl.geo_reject` and send nothing.
+3. For each of the first `limit` visits (0 = all):
+   - in plan order, wait until `gap_ms(profiles, per_hours)`
      has passed since the previous visit started (the planned `visits.at` times are not used);
    - find the fingerprint by `v.fingerprint_id` and the exact profile with
      `traffic.profile_for`; a missing profile marks the visit an error and skips it;
@@ -156,7 +155,7 @@ Nothing in a live visit identifies it as TrafficKit to the site or its analytics
 |---|---|---|---|
 | Fingerprint | `src/fingerprint` | Browser identity from curl_cffi templates and a 16-country table; header order, `sec-ch-ua*`, TLS profile, JA3/JA4, H2 SETTINGS/window, timezone, locale | Pool stored in SQLite and read at plan/crawl time |
 | UAP | `src/profile` | Per-visit variation: screen, viewport, device memory, cores, touch, canvas noise, WebGL, dwell/scroll/pages ranges | Stored in `profiles` and `visits`; not sent or executed |
-| Headers | `src/http/browser.blood` | `browser_headers`: order from `fp.header_order`, `sec-fetch-*`, `accept`, `accept-language`, version-matched `accept-encoding`, `referer`, `priority`, `connection`; `browser_headers_follow` uses `sec-fetch-site: same-origin`; `h2_headers_for` adds pseudo-headers in engine order (`m,a,s,p` Chromium, `m,p,a,s` Gecko, `m,s,a,p` WebKit) and drops connection-specific fields | Header pairs passed to `http.Client.get`; HTTP/1.1 likely; H2 variant not wired |
+| Headers | `src/http/browser.blood` | `browser_headers`: order from `fp.header_order`, `sec-fetch-*`, `accept`, `accept-language`, version-matched `accept-encoding`, `referer`, `priority`, `connection`; `browser_headers_follow` uses `sec-fetch-site: same-origin`; `h2_headers_for` adds pseudo-headers in engine order (`m,a,s,p` Chromium, `m,p,a,s` Gecko, `m,s,a,p` WebKit) and drops connection-specific fields | `crawl` passes user agent, language, viewport, `Sec-CH-UA*`, referrer and cookies to blood-browser; the full header builder is not on the wire |
 | HTTP/2 frames | `src/h2/h2.blood` | Preface magic, SETTINGS ids 1..6, WINDOW_UPDATE, optional PRIORITY, HEADERS frame | Only via `build_request` / tests; not wired |
 | HPACK | `src/h2/hpack.blood` | Policy-aware encoder: static/Huffman tables, dynamic table, per-engine representation choices | Built by `build_request`; not wired |
 | TLS | `src/tls` | curl_cffi profile spec, ClientHello bytes, JA3/JA4 strings and digest, ALPN, H2 settings | `tls` CLI output only; no socket uses it |
@@ -194,7 +193,7 @@ What TrafficKit has:
 
 Limits of the present implementation:
 
-- The encoder is not connected to a socket. `crawl --live` does not send it (issue 2).
+- The encoder is not connected to a socket. `crawl` does not send it (issue 2).
 - `data_frame_cap` and `header_block_cap` are recorded in the policy but `encode_block` does
   not split HEADERS or DATA frames yet; header-block splitting to 16374/16384 is not
   implemented.
@@ -229,10 +228,7 @@ not by a machine-checked refinement.
   markers on Google organic landing URLs. Fixed: `organic_landing` keeps the page URL, with
   updated Blood tests and docs; issue closed.
 
-Issue drafts: [001](../issues/001-hpack-path-representation.md),
-[002](../issues/002-live-transport-not-wired.md),
-[003](../issues/003-session-proxy-behaviour-gap.md),
-[004](../issues/004-organic-utm-markers.md). Vendored libraries and commits are listed in
+Vendored libraries and commits are listed in
 `vendors/README.md`; the Blood mapping is in
 [libraries/NON_BLOOD_LIBRARIES.md](../libraries/NON_BLOOD_LIBRARIES.md).
 

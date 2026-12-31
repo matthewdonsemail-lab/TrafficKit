@@ -2,7 +2,7 @@
 ///
 /// A timeline is planned from the same seed as the visit and stored with the
 /// visit row. It holds cursor moves, wheel scroll events, a click and the
-/// dwell time; `crawl --live` can pace these actions and a future browser
+/// dwell time; `crawl` can pace these actions and a future browser
 /// driver can replay them. Coordinates are CSS pixels in the visit viewport.
 namespace traffickit.behaviour
 

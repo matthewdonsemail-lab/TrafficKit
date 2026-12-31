@@ -16,7 +16,6 @@ and standard library. See `README.md`.
 | System outline: storage, traffic, HPACK review, issues | `DOCS/overview/SYSTEM_OVERVIEW.md` |
 | Completion spec for issues #1-#4, Vietnam target | `DOCS/overview/COMPLETION_SPEC.md` |
 | Scraping Enthusiasts best practices, GitHub research, vendors | `DOCS/research/BEST_PRACTICES.md`, `vendors/README.md` |
-| Issue drafts and GitHub research updates | `docs/issues/` |
 | PDD plan/research and Lean model for HPACK `:path` | `plans/src/h2/encode_header.md`, `research/src/h2/encode_header.md`, `src/h2/HpackPath.model/` |
 | Where fingerprints come from | `DOCS/fingerprints/SOURCES.md`, `DOCS/fingerprints/COUNTRY_SCOPING.md` |
 | What was ported from curl_cffi and what is not wired yet | `DOCS/curl_cffi/PORT_NOTES.md` |
@@ -51,5 +50,5 @@ Rules:
   dotted (`traffickit.<area>`), the same tree style as REPOS/CyberGTM.
 - `schema.yaml` is the source for tables, MCP tools, hooks and actions; `src/generated/tools.blood`
   holds the tool constants and must match it.
-- `crawl` is a dry run unless `--live` is passed. Do not crawl a site you do not own or have
-  permission to test.
+- `crawl` always opens planned pages in blood-browser (there is no dry run). Do not crawl a site
+  you do not own or have permission to test.
