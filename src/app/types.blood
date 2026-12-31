@@ -61,9 +61,10 @@ pub enum Cmd {
         @cli.Command(default: "1", help: "the hours that --profiles is counted over, such as 24 for a daily cap") per_hours: u64,
         @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
     },
-    @cli.Command(help: "list stored proxies and their health state without printing URLs or credentials")
+    @cli.Command(help: "list stored proxies and their health state, or store a proxy pool from FILE without sending traffic")
     Proxies {
-        @cli.Command(default: "data/traffickit.db", help: "SQLite database to read") db: str,
+        @cli.Command(positional: true, default: "", help: "proxy pool file to store (label|url|country|sticky_key lines); empty lists") file: str,
+        @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
     },
     @cli.Command(help: "open one of your own pages as itself and show which tags fire; analytics hits are dropped, not sent")
     Tags {

@@ -180,6 +180,48 @@ pub fn select(pool: Vec<ProxyEntry>, session_id: str, country: str, now: i64) ->
     .Some(choices[idx].clone())
 }
 
+/// Build the runtime pool from stored proxy rows. Only `env:NAME` references can resolve their
+/// URL without the pool file; rows with any other reference are skipped and counted in the
+/// return value's second field so the caller can say which labels stay unusable.
+pub fn pool_from_rows(rows: Vec<traffickit.store.ProxyRow>) -> (Vec<ProxyEntry>, Vec<str>)
+    needs { std.sys.Env } fails { Error } {
+    let out: Vec<ProxyEntry> = []
+    let skipped: Vec<str> = []
+    for r in rows {
+        if !r.url_ref.starts_with("env:") {
+            skipped.push(r.label.clone())
+            continue
+        }
+        let name = r.url_ref[4..].trim().clone()
+        if name.is_empty() {
+            skipped.push(r.label.clone())
+            continue
+        }
+        let value = match std.sys.Env.var(name.clone()) {
+            .Some(v) => v.trim().clone(),
+            .None => fail Error.MissingEnv { name: name.clone() },
+        }
+        if value.contains("{sticky}") && r.sticky_key.is_empty() {
+            fail Error.Malformed { line: 0, message: "stored proxy ${r.id} uses {sticky} without a sticky_key" }
+        }
+        if !valid_url(value.clone()) {
+            fail Error.Malformed { line: 0, message: "stored proxy ${r.id} URL is not http(s) or socks5 with a host and port" }
+        }
+        out.push(ProxyEntry {
+            id: r.id.clone(),
+            label: r.label.clone(),
+            url: value.clone(),
+            url_ref: r.url_ref.clone(),
+            country: r.country.clone(),
+            sticky_key: r.sticky_key.clone(),
+            state: r.state.clone(),
+            last_used_at: r.last_used_at,
+            blocked_until: r.blocked_until,
+        })
+    }
+    (out, skipped)
+}
+
 /// Find a specific proxy by id in the runtime pool.
 pub fn find(pool: Vec<ProxyEntry>, id: str) -> Option<ProxyEntry> {
     for e in pool {
@@ -293,6 +335,29 @@ test "credentials are redacted from URLs and error text" {
     let scrubbed = scrub("connect to ${url} failed for alice:secret", url.clone())
     assert !scrubbed.contains("secret") && !scrubbed.contains("alice:secret")
     assert scrubbed.contains("127.0.0.1:8080")
+}
+
+test "stored rows build a pool from env refs and skip rows without one" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TK_ROW_PX", "socks5://127.0.0.1:1080")
+        let rows: Vec<traffickit.store.ProxyRow> = [
+            traffickit.store.ProxyRow { id: "vn-a", label: "vn-a", url_ref: "env:TK_ROW_PX", country: "vn", sticky_key: "s-1", state: "rate_limited", last_used_at: 7, blocked_until: 500 },
+            traffickit.store.ProxyRow { id: "old-a", label: "old-a", url_ref: "runtime:old-a", country: "", sticky_key: "", state: "active", last_used_at: 0, blocked_until: 0 },
+        ]
+        let (pool, skipped) = traffickit.proxy.pool_from_rows(rows.clone())?
+        assert pool.len() == 1
+        assert pool[0].id == "vn-a" && pool[0].url == "socks5://127.0.0.1:1080"
+        assert pool[0].url_ref == "env:TK_ROW_PX" && pool[0].country == "vn"
+        assert pool[0].sticky_key == "s-1" && pool[0].state == "rate_limited"
+        assert pool[0].blocked_until == 500 && pool[0].last_used_at == 7
+        assert skipped.len() == 1 && skipped[0] == "old-a"
+        assert !traffickit.proxy.available(pool[0].clone(), 100)
+        let missing: u64 = try { traffickit.proxy.pool_from_rows([traffickit.store.ProxyRow { id: "x", label: "x", url_ref: "env:TK_ROW_MISSING", country: "", sticky_key: "", state: "active", last_used_at: 0, blocked_until: 0 }])?; 0 } catch {
+            traffickit.proxy.Error.MissingEnv { name } => 1,
+            _ => 2,
+        }
+        assert missing == 1
+    }
 }
 
 /// A loopback fixture: the chosen proxy address from a parsed pool is really dialled, and an

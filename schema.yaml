@@ -331,7 +331,7 @@ actions:
       note: "the plan is data; nothing is sent by this action"
 
   - name: crawlPlan
-    meantToDo: "open the visits of a saved plan in blood-browser with the planned profile and page JavaScript running, optionally through a country-matched sticky proxy pool"
+    meantToDo: "open the visits of a saved plan in blood-browser with the planned profile and page JavaScript running, optionally through a country-matched sticky proxy pool taken from the stored proxies table when no --proxy-url or --proxy-file is given"
     entry: src/app/main.blood -> do_crawl, src/proxy/proxy.blood, src/browser/browser.blood
     run: "traffickit crawl {plan} --proxy-url {proxy_url} --proxy-file {proxy_file} --limit {limit} --profiles {profiles} --per-hours {per_hours}"
     writes: data/traffickit.db (SQLite tables proxies, sessions, cookies, session_events, visits, runs)
@@ -344,12 +344,13 @@ actions:
       respectsRobotsTxt: false
       profileCapPerRun: true
       proxyPoolOptional: true
+      proxyPoolFromStore: true
       stickySessionProxy: true
       countryMatchedProxy: true
       noSilentDirectFallbackWhenProxied: true
       proxyCredentialsNeverStored: true
       proxyCooldownOnBlockOrError: true
-      note: "visits need blood-browser ($BLOOD_BROWSER, ~/.blood-browser, or PATH); page scripts and their resource/analytics requests run as the page asks. --proxy-url or --proxy-file (label|url|country|sticky_key, env:NAME references) sends the whole session through one proxy; proxy credentials stay in memory or environment and are never stored or printed. The custom TLS ClientHello builder is still not wired into a socket layer, see DOCS/curl_cffi/PORT_NOTES.md"
+      note: "visits need blood-browser ($BLOOD_BROWSER, ~/.blood-browser, or PATH); page scripts and their resource/analytics requests run as the page asks. --proxy-url or --proxy-file (label|url|country|sticky_key, env:NAME references) sends the whole session through one proxy; proxy credentials stay in memory or environment and are never stored or printed. Without either flag crawl pulls the pool stored in the proxies table (env:NAME references only, health state included) so sessions keep their sticky proxy across runs; `traffickit proxies FILE` stores a pool without sending traffic. The custom TLS ClientHello builder is still not wired into a socket layer, see DOCS/curl_cffi/PORT_NOTES.md"
 
   - name: listProxies
     meantToDo: "list stored proxy labels, country metadata, route references and cooldown state without printing URLs or credentials"

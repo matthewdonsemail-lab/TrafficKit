@@ -244,9 +244,29 @@ fn do_plan(target: str, pages_file: str, sitemap_file: str, prefix: str, queries
     }
 }
 
-fn do_proxies(db: str) -> u8
+fn do_proxies(file: str, db: str) -> u8
     needs { std.sys.Clock, std.sys.Poll, std.sys.Net, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, sql.Db, http.Client, http.HostLookup }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error, http.ClientError } {
+    if !file.is_empty() {
+        let text = read_text(file.clone())?
+        let entries = try { traffickit.proxy.parse_pool(text.clone())? } catch {
+            traffickit.proxy.Error.Malformed { line, message } => {
+                say("invalid proxy entry on line ${line}: ${message}")?
+                return 1
+            },
+            traffickit.proxy.Error.MissingEnv { name } => {
+                say("proxy URL environment variable ${name} is not set")?
+                return 1
+            },
+            traffickit.proxy.Error.NoCompatible { country } => {
+                say("no proxy fits country ${country}")?
+                return 1
+            },
+        }
+        traffickit.store.save_proxies(entries.clone())?
+        say("stored ${entries.len()} proxies from ${file}")?
+        return 0
+    }
     let rows = traffickit.store.load_proxies()?
     if rows.is_empty() {
         say("no proxies stored in ${db}")?
@@ -299,18 +319,53 @@ fn do_crawl(plan_path: str, proxy_url_arg: str, proxy_file: str, limit: u64, pro
             return
         },
     }
-    let pool_requested = !proxy_url_arg.trim().is_empty() || !proxy_file.is_empty()
-    if pool_requested && loaded_pool.is_empty() {
+    let cli_requested = !proxy_url_arg.trim().is_empty() || !proxy_file.is_empty()
+    let stored_rows: Vec<traffickit.store.ProxyRow> = if cli_requested { [] } else { traffickit.store.load_proxies()? }
+    if cli_requested && loaded_pool.is_empty() {
         say("proxy pool supplied but has no usable entries; no target request sent")?
         return
     }
-    let pool = if loaded_pool.is_empty() {
-        loaded_pool
+    let db_pool: Vec<traffickit.proxy.ProxyEntry> = []
+    let db_skipped: Vec<str> = []
+    if !cli_requested && !stored_rows.is_empty() {
+        let built = try { traffickit.proxy.pool_from_rows(stored_rows.clone())? } catch {
+            traffickit.proxy.Error.Malformed { line, message } => {
+                say("invalid stored proxy entry ${message}")?
+                return
+            },
+            traffickit.proxy.Error.MissingEnv { name } => {
+                say("proxy URL environment variable ${name} is not set")?
+                return
+            },
+            traffickit.proxy.Error.NoCompatible { country } => {
+                say("no proxy fits country ${country}")?
+                return
+            },
+        }
+        db_pool = built.0.clone()
+        db_skipped = built.1.clone()
+        for label in db_skipped.clone() {
+            say("stored proxy ${label} has no env:NAME URL reference; skipped")?
+        }
+        if db_pool.is_empty() {
+            say("stored proxy pool has no usable env:NAME entries; no target request sent")?
+            return
+        }
+    }
+    let pool = if cli_requested {
+        if loaded_pool.is_empty() {
+            loaded_pool
+        } else {
+            traffickit.store.save_proxies(loaded_pool.clone())?
+            let refreshed = traffickit.store.refresh_proxy_states(loaded_pool.clone())?
+            say("proxy pool: ${loaded_pool.len()} proxies configured")?
+            refreshed
+        }
+    } else if !db_pool.is_empty() {
+        say("proxy pool from the store: ${db_pool.len()} proxies")?
+        db_pool.clone()
     } else {
-        traffickit.store.save_proxies(loaded_pool.clone())?
-        let refreshed = traffickit.store.refresh_proxy_states(loaded_pool.clone())?
-        say("proxy pool: ${loaded_pool.len()} proxies configured")?
-        refreshed
+        db_pool
     }
     let proxied = !pool.is_empty()
     // Direct egress keeps the single exit geo check; proxy pools check each session per proxy.
@@ -621,7 +676,7 @@ fn run(cmd: Cmd) -> u8
         .Pages { file, url, html, json } => { do_pages(file, url, html, json)?; 0 },
         .Plan { target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief, db } => { do_plan(target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief, db)?; 0 },
         .Crawl { plan, proxy_url, proxy_file, limit, profiles, per_hours, db } => { do_crawl(plan, proxy_url, proxy_file, limit, profiles, per_hours, db)?; 0 },
-        .Proxies { db } => do_proxies(db)?,
+        .Proxies { file, db } => do_proxies(file, db)?,
         .Tags { url, json, test_port } => do_tags(url, json, test_port)?,
         .Visit { url } => do_visit(url)?,
         .Version => { say("${traffickit.APP_NAME} ${traffickit.APP_VERSION} (Blood 0.0.26)")?; 0 },
