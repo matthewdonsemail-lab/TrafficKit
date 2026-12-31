@@ -17,10 +17,11 @@
    `CREATE TABLE` statements and `src/store/types.blood` holds one `sql.Row` Blood struct per
    table. `visits` also carries a snapshot of the visitor fields so a plan replays on its own.
    JSON is only used at the edges (`--from`, `--json`, `--out`).
-3. `mcp.tools` — seven tools, each wrapping a CLI command:
+3. `mcp.tools` — eight tools, each wrapping a CLI command:
    `fingerprintsSummary` (fingerprints --country ...), `fingerprintsRefresh`
    (fingerprints --synth ...), `profileDerive` (profile ID), `tlsDigest` (tls NAME),
-   `pagesList` (pages FILE), `trafficPlan` (plan TARGET ...), `trafficCrawl` (crawl PLAN).
+   `pagesList` (pages FILE), `trafficPlan` (plan TARGET ...), `trafficCrawl` (crawl PLAN),
+   `tagsCheck` (tags URL), `visitOnce` (visit URL).
    `src/generated/tools.blood` holds `TOOL_*` constants with the same names; it is kept in
    step by hand (CyberGTM generated it with Bun; TrafficKit stays Blood-only).
 4. `hooks.log_hooks` — the same event shape as log's `.agents/hooks.json`, with commands that
@@ -30,7 +31,7 @@
    - PostToolUse (matcher `mcp_traffickit_fingerprintsRefresh|run_command`): `fingerprints --json`
    - Stop: `version`
    The host plugin that fires hooks is not part of this repo; the definitions are the contract.
-5. `actions` — refreshFingerprints, scopeFingerprints, discoverPages, planTraffic, crawlPlan,
+5. `actions` — refreshFingerprints, scopeFingerprints, discoverPages, planTraffic, crawlPlan, checkTags,
    with constraints. `crawlPlan` says plainly: dry run by default, live needs `--live`, GET only,
    one host, no forms/auth, **robots.txt not checked yet**.
 

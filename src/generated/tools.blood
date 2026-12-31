@@ -9,6 +9,8 @@ pub const TOOL_TLS_DIGEST: str = "tlsDigest"
 pub const TOOL_PAGES_LIST: str = "pagesList"
 pub const TOOL_TRAFFIC_PLAN: str = "trafficPlan"
 pub const TOOL_TRAFFIC_CRAWL: str = "trafficCrawl"
+pub const TOOL_TAGS_CHECK: str = "tagsCheck"
+pub const TOOL_VISIT_ONCE: str = "visitOnce"
 
 // Action names defined by schema.yaml.
 pub const ACTION_REFRESH_FINGERPRINTS: str = "refreshFingerprints"
@@ -16,6 +18,7 @@ pub const ACTION_SCOPE_FINGERPRINTS: str = "scopeFingerprints"
 pub const ACTION_DISCOVER_PAGES: str = "discoverPages"
 pub const ACTION_PLAN_TRAFFIC: str = "planTraffic"
 pub const ACTION_CRAWL_PLAN: str = "crawlPlan"
+pub const ACTION_CHECK_TAGS: str = "checkTags"
 
 // Hook event names defined by schema.yaml.
 pub const HOOK_SESSION_START: str = "SessionStart"

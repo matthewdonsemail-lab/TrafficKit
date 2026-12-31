@@ -77,7 +77,7 @@ pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint
         }
         let referer = traffickit.referrer.search_url(fp.country.clone(), query.clone(), seed + i)
         let landing = traffickit.referrer.organic_landing(page.clone(), seed + i)
-        let visitor_hex = traffickit.rng.hex(traffickit.rng.bytes(seed, "traffic.visitor", i))
+        let visitor_hex = std.enc.hex_str(traffickit.rng.bytes(seed, "traffic.visitor", i))
         let short_v = visitor_hex[0..12].clone()
         let visitor = "v-${short_v}"
         let dwell = traffickit.rng.range(seed + i, "traffic.dwell", 0, uap.dwell_min_ms, uap.dwell_max_ms)
@@ -133,6 +133,15 @@ priv fn bump(mut rows: Vec<traffickit.fingerprint.CountRow>, key: str) {
         }
     }
     rows.push(traffickit.fingerprint.CountRow { name: key.clone(), count: 1 })
+}
+
+/// The stored profile a visit refers to. `None` when the plan has no such profile, so a crawl
+/// never silently substitutes a freshly derived one.
+pub fn profile_for(plan: traffickit.traffic.Plan, profile_id: str) -> Option<traffickit.profile.UserAgentProfile> {
+    for p in plan.profiles {
+        if p.id == profile_id { return .Some(p.clone()) }
+    }
+    .None
 }
 
 /// Counts by country, browser and device, plus the time span and the closest gap.
@@ -206,6 +215,27 @@ test "a plan visits every page, varies profiles and marks Google as the source" 
         assert plan.visits[i].landing == again.visits[i].landing
         assert plan.visits[i].profile_id == again.visits[i].profile_id
     }
+}
+
+test "a crawl resolves each visit's stored profile instead of deriving one from the loop index" {
+    let store = traffickit.fingerprint.synth(4, 24, 1000)
+    let pages: Vec<str> = ["https://example.com/", "https://example.com/pricing"]
+    let plan = traffickit.traffic.build_plan("https://example.com", pages, store.clone(),
+        traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 12, 1_800_000_000, 3600, 9, 1000, [])
+    let mismatched = 0u64
+    for i in 0..12 {
+        let v = plan.visits[i].clone()
+        let got = traffickit.traffic.profile_for(plan.clone(), v.profile_id.clone()) ?? plan.profiles[0].clone()
+        assert got.id == v.profile_id
+        assert got.fingerprint_id == v.fingerprint_id
+        assert got.screen_w == plan.profiles[i].screen_w
+        assert got.canvas_noise == plan.profiles[i].canvas_noise
+        let fp = traffickit.fingerprint.by_id(store.clone(), v.fingerprint_id.clone()) ?? store.fingerprints[0].clone()
+        if traffickit.profile.derive(fp, i).id != v.profile_id { mismatched += 1 }
+    }
+    // The old crawl re-derived with only the loop index; most visits got the wrong profile.
+    assert mismatched > 0
+    assert traffickit.traffic.profile_for(plan, "uap-not-in-plan").is_none()
 }
 
 test "owner page queries override generated queries" {

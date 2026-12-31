@@ -182,8 +182,8 @@ pub fn build_request(fp: traffickit.fingerprint.Fingerprint, uap: traffickit.pro
         path: path.clone(),
         headers: hs,
         http1_text: text,
-        http2_preface_hex: traffickit.rng.hex(pre),
-        http2_headers_hex: traffickit.rng.hex(block),
+        http2_preface_hex: std.enc.hex_str(pre),
+        http2_headers_hex: std.enc.hex_str(block),
         hpack_fingerprint: traffickit.h2.fingerprint_string(pol),
     }
 }

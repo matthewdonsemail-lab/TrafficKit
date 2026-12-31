@@ -167,6 +167,66 @@ file the CLI had to decode rather than rows a database could query. The store is
 - Opened issue 5 with the outline to completion: plan-time HTML link extraction, real link
   targets, live execution of the timeline, optional cursory/full typer, driver seam.
 
+## Phase 10: Blood packages instead of hand-written helpers
+
+- Removed `src/script/` (a hand-written DOM over `web_js`, plus string patches to Google's
+  `gtm.js`), `h2_post`, and the `web_js` dependency. `crawl --live` is GET only and same host
+  again, as `docs/safety/RULES.md` says.
+- URLs: `src/crawl` parses and resolves through `std.url` (WHATWG), so `../`, `?query` links,
+  default ports and host case are handled.
+- Sitemaps: Blood's `xml` scanner (new first-party dependency, no capabilities) decodes entities
+  and CDATA, and skips comments and `<image:loc>`.
+- Bodies: `http.decode_content` for gzip, zstd and deflate; `brotli` for br.
+- Geo reply: `std.json.decode`. Hex: `std.enc.hex_str`. Lowercase: `std.text.ascii_lower_str`.
+- A response with no `:status` is recorded as a transport error; it used to be stored as 200.
+- Still hand-written: HTML link and metadata scanning in `src/crawl`. Blood's `html` package
+  builds HTML and does not parse it, so this waits for the vendored browser engine.
+
+## Phase 11: tag check, database option, profile cap
+
+- `tags URL` opens a page in `blood-browser` as itself and lists its containers, `dataLayer`
+  events and the analytics hits it tried to send. Hits are dropped in the page, and every host but
+  the page's and `www.googletagmanager.com` goes to a dead local proxy.
+- Checked on 2026-12-31 against a local build of cyber.cheatingkit.com: `GTM-MMNN898K` and
+  `G-S8LVCQKZZ3` start, and one `page_view` is caught. The live site answered 530, so the live
+  page is not checked yet.
+- `--db FILE` on `fingerprints`, `profile`, `plan` and `crawl`; a named file has to exist.
+- `crawl --profiles N --per-hours H` caps visits. Checked by dry run and unit test, not live.
+- `crawl` waits `dwell_ms` and `scroll_ms` as nanoseconds, so dwell times stored before Phase 12
+  are planned values, not real waits.
+
+## Phase 12: reports that cannot claim more than was seen
+
+- `tags` used to exit 0 when it had checked nothing, and printed "tags started: none" for a page
+  that was unfinished or whose tag script never loaded. It now gives one of six verdicts and exits
+  0 only when every tag the page asked for started.
+- The rule is `judge` in `src/tags/tags.blood`. `src/tags/TagVerdict.model/TagVerdict.lean` proves
+  it for every status; a test runs the Blood function on all 16,000 inputs with status 0 to 999.
+- Checked in blood-browser on 2026-12-31: tags start, tag script blocked, page without tags, 404,
+  page that stalls. The live site still answers 530, which now reads "not checked".
+- `tags` holds back every request that sends data, not only Google's: becomeafish.com also runs
+  Vercel's analytics from its own address, which the first version did not recognise.
+- `tags` and `version` no longer open `data/traffickit.db`; parallel checks used to fail on it.
+- `crawl --live` stores the wait it measured beside the planned one, and marks timeline steps as
+  planned. The waits themselves are still close to zero. This change is typechecked, not run live.
+
+## Phase 13: one labelled visit
+
+- `visit URL` opens a page once in blood-browser and lets Google Analytics count it, as source
+  `traffickit`, medium `test`. Run once on becomeafish.com on 2026-12-31 at 16:24 (UTC+7): the page
+  tried to send its hits. Whether Google recorded them has to be read in Google Analytics.
+
+## Phase 14: crawl replays the planned profile
+
+- `crawl --live` now resolves each visit's `profile_id` in the plan's stored `profiles` instead
+  of calling `profile.derive(fp, i)` with the loop index. A visit whose profile is missing is
+  marked an error and skipped; it is not silently given an unrelated profile.
+- `profiles` rows now keep the identity fields (browser, os, device, user agent, platform,
+  locale, timezone, viewport) so a saved plan round-trips the complete `UserAgentProfile`.
+  Existing rows are backfilled from their visits and fingerprints on first open.
+- `visit` keeps its label (`utm_source=traffickit&utm_medium=test&utm_campaign=delivery_check`)
+  and its single-visit restriction; the label logic now has a test.
+
 ## Still open
 
 - Wire the custom ClientHello, HTTP/2 preface and HPACK blocks into a real socket transport

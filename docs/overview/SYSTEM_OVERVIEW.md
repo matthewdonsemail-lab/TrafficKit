@@ -123,8 +123,8 @@ enters the plan id and export only.
    stop. No network traffic.
 3. Live (`--live`): for each of the first `n` visits:
    - find the fingerprint by `v.fingerprint_id` in the loaded store;
-   - re-derive a profile (`profile.derive(fp, i)`) — note this uses the loop index `i`, not
-     the stored `profile_id` seed;
+   - resolve the exact profile built at plan time with `traffic.profile_for(plan, v.profile_id)`;
+     a missing profile marks the visit an error and skips it, never deriving a fresh one;
    - create a Blood `http.CookieJar` for this visit/session, keyed from the plan seed and
      visit number (`http.CookieJar.with_key`), and provide it with `http.Client.Cookies(jar)`;
    - call `http.browser_headers(fp, uap, host, path, referer)` and pass those name/value

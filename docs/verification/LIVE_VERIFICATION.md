@@ -2,6 +2,13 @@
 
 Target: `https://example.com/` (Vietnam, `/vi` pages). Owner permission assumed from the task request.
 
+> **Correction, 31 Dec 2026:** the `dwell` values on this page are planned, not waited. The code
+> passed milliseconds to a nanosecond timer. In `data/traffickit.db`, the 4-visit run of
+> `plan-7-1798642539` planned about 73 s of dwell and took 8 s in total. "Used the Myuri dwell
+> timing" and "with Myuri dwell timing" below are therefore wrong. The HTTP results stand.
+> Fixed later on 31 Dec 2026: `do_crawl` now converts dwell and scroll milliseconds with
+> `std.time.millis` and records the measured wait in `session_events`.
+
 ## What ran
 
 - `traffickit fingerprints --synth --count 48` rewrote the local SQLite store with fingerprint templates for 17 countries, including VN (`vi-VN`, `UTC`, `www.google.com.vn`).

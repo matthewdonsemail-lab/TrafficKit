@@ -1,0 +1,80 @@
+/// What a tag check found on one page.
+namespace traffickit.tags
+
+/// One request a page script started.
+@derive(std.Json)
+pub struct Request {
+    /// How it was started: `script`, `fetch`, `beacon`, `xhr`, `image` or `frame`.
+    pub how: str,
+    pub url: str,
+    /// True for an analytics or ads hit, and for any request that sends data (not GET or HEAD).
+    /// These are recorded and dropped, never sent.
+    pub hit: bool,
+    /// The request body when it was text, for hits that carry their events there.
+    pub body: str = "",
+}
+
+/// The page after its scripts ran.
+@derive(std.Json)
+pub struct Report {
+    /// HTTP status of the page itself; `0` when it never answered.
+    pub status: u64 = 0,
+    pub error: str = "",
+    pub title: str = "",
+    /// Tag ids that started, such as `GTM-MMNN898K` or `G-S8LVCQKZZ3`.
+    pub containers: Vec<str> = [],
+    /// Event names pushed to `dataLayer`, in order.
+    pub events: Vec<str> = [],
+    pub requests: Vec<Request> = [],
+    /// True once the whole page was written into the browser. A report without it is unfinished.
+    pub written: bool = false,
+    /// Address of every script element on the finished page, loaded or not.
+    pub scripts: Vec<str> = [],
+}
+
+/// What a report allows us to say about the page's tags. Only `Started` is a pass, and only
+/// `NoTags` says the page has none; every other answer says why nothing can be claimed.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Verdict {
+    /// The page never answered.
+    NotLoaded
+    /// The server answered with something other than success, so this is not the real page.
+    ServerError
+    /// The page answered but was not finished when time ran out.
+    Unfinished
+    /// The page asked for a tag that never started.
+    DidNotStart
+    /// The finished page neither asked for nor started any tag.
+    NoTags
+    /// Every tag the page asked for started.
+    Started
+}
+
+/// The JSON a tag check prints: the conclusion beside the evidence for it.
+@derive(std.Json)
+pub struct Answer {
+    pub verdict: Verdict,
+    pub missing: Vec<str> = [],
+    pub report: Report,
+}
+
+/// Why a tag check gave no report.
+pub enum Error {
+    /// The address is not an absolute http(s) URL.
+    BadUrl
+    /// The browser could not load the page; `message` is its own explanation.
+    Browser { message: str }
+}
+
+/// The browser's JSON answer around the page's own data.
+@derive(std.Json)
+priv struct Envelope {
+    data: str = "",
+    error: Option<BrowserFault> = .None,
+}
+
+@derive(std.Json)
+priv struct BrowserFault {
+    code: str = "",
+    message: str = "",
+}

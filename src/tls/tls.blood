@@ -301,7 +301,7 @@ pub fn ja3_string(spec: TlsSpec) -> str {
 pub fn ja3(spec: TlsSpec) -> str {
     let text = ja3_string(spec)
     let bytes = std.bytes.of_str(text)
-    traffickit.rng.hex(std.crypto.md5(bytes))
+    std.enc.hex_str(std.crypto.md5(bytes))
 }
 
 priv fn two_digits(n: u64) -> str {
@@ -315,12 +315,19 @@ priv fn alpn_tag(alpns: Vec<str>) -> str {
     "00"
 }
 
+/// Lowercase hex of a u16, four digits.
+priv fn hex_u16(v: u16) -> str {
+    let wide: Vec<u8> = []
+    w16(mut wide, v.to_u64())
+    std.enc.hex_str(wide)
+}
+
 priv fn sorted_hex_u16(vals: Vec<u16>) -> str {
     let sorted: Vec<u16> = []
     for v in vals { sorted.push(v) }
     sorted.sort()
     let parts: Vec<str> = []
-    for v in sorted { parts.push(traffickit.rng.hex_u16(v)) }
+    for v in sorted { parts.push(hex_u16(v)) }
     std.text.join(parts, ",")
 }
 
@@ -333,15 +340,15 @@ pub fn ja4(spec: TlsSpec) -> str {
     let cipher_count = spec.cipher_suites.len()
     let ext_count = spec.extensions.len() + if spec.grease { 1u64 } else { 0u64 }
     let head = "t13d${two_digits(cipher_count)}${two_digits(ext_count)}${alpn_tag(spec.alpn.clone())}"
-    let cipher_hash = traffickit.rng.hex(std.crypto.sha256(std.bytes.of_str(sorted_hex_u16(spec.cipher_suites.clone()))))
+    let cipher_hash = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(sorted_hex_u16(spec.cipher_suites.clone()))))
     let mut_exts: Vec<u16> = []
     for t in exts { mut_exts.push(t) }
     if spec.grease { mut_exts.push(19018) }
     mut_exts.sort()
     let ext_parts: Vec<str> = []
-    for t in mut_exts { ext_parts.push(traffickit.rng.hex_u16(t)) }
+    for t in mut_exts { ext_parts.push(hex_u16(t)) }
     let ext_input = "${std.text.join(ext_parts, ",")},${alpn_tag(spec.alpn.clone())}"
-    let ext_hash = traffickit.rng.hex(std.crypto.sha256(std.bytes.of_str(ext_input)))
+    let ext_hash = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(ext_input)))
     let cipher_part = cipher_hash[0..12].clone()
     let ext_part = ext_hash[0..12].clone()
     "${head}_${cipher_part}_${ext_part}"

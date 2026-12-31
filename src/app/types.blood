@@ -13,11 +13,13 @@ pub enum Cmd {
         @cli.Command(default: "24", help: "number of fingerprints to synthesize") count: u64,
         @cli.Command(default: "1", help: "synthesis seed") seed: u64,
         @cli.Command(default: "", help: "merge another FingerprintStore from a file path or URL") from: str,
+        @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
     },
     @cli.Command(help: "show one derived User Agent Profile for a fingerprint id")
     Profile {
         @cli.Command(positional: true) fingerprint_id: str,
         @cli.Command(default: "0", help: "variation index") variant: u64,
+        @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
     },
     @cli.Command(help: "print the JA3/JA4 digest and ClientHello details for a curl_cffi profile")
     Tls {
@@ -47,12 +49,26 @@ pub enum Cmd {
         @cli.Command(default: "1", help: "plan seed") seed: u64,
         @cli.Command(default: "", help: "also export the plan as JSON to this file (optional; the store is SQLite)") out: str,
         @cli.Command(help: "print the summary only") brief: bool,
+        @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
     },
     @cli.Command(help: "run a saved plan through the Blood HTTP client; dry-run unless --live")
     Crawl {
         @cli.Command(positional: true, help: "plan id in data/traffickit.db, 'latest', or a legacy plan JSON export") plan: str,
         @cli.Command(help: "really send the requests") live: bool,
         @cli.Command(default: "0", help: "send at most this many visits; 0 means all") limit: u64,
+        @cli.Command(default: "60", help: "at most this many profiles in each --per-hours; at least 1") profiles: u64,
+        @cli.Command(default: "1", help: "the hours that --profiles is counted over, such as 24 for a daily cap") per_hours: u64,
+        @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
+    },
+    @cli.Command(help: "open one of your own pages as itself and show which tags fire; analytics hits are dropped, not sent")
+    Tags {
+        @cli.Command(positional: true) url: str,
+        @cli.Command(help: "print as JSON") json: bool,
+        @cli.Command(default: "0", help: "send all traffic to a test proxy on this port of this machine; 0 is off") test_port: u64,
+    },
+    @cli.Command(help: "open one of your own pages once and let Google Analytics count it, labelled traffickit / test")
+    Visit {
+        @cli.Command(positional: true) url: str,
     },
     @cli.Command(help: "print the version")
     Version,
