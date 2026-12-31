@@ -32,8 +32,9 @@
    - Stop: `version`
    The host plugin that fires hooks is not part of this repo; the definitions are the contract.
 5. `actions` — refreshFingerprints, scopeFingerprints, discoverPages, planTraffic, crawlPlan, checkTags,
-   with constraints. `crawlPlan` says plainly: dry run by default, live needs `--live`, GET only,
-   one host, no forms/auth, **robots.txt not checked yet**.
+   with constraints. `crawlPlan` says plainly: dry run by default, live needs `--live`,
+   navigation stays on planned/same-host URLs, page JavaScript runs in blood-browser, no
+   forms/auth, **robots.txt not checked yet**.
 
 ## MCP transport
 

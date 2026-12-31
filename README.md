@@ -16,7 +16,7 @@ targets and header rules the Blood code mirrors. State lives in the SQLite file
 ## Current status
 
 - Blood-only monorepo on Blood 0.0.26; `blood test --engine vm` passes 50 of 52 tests (2 need native host effects).
-- Fingerprint store, plan builder, live HTTP/2 crawl, session and cookie storage, and PDD plans are in place.
+- Fingerprint store, plan builder, live crawl in blood-browser with page JavaScript running, session and cookie storage, and PDD plans are in place.
 - Open items: HPACK wire proof (issue #1), proxy CONNECT support (blocked on Blood), and a public ClientHello hook.
 - Target-site references and live-run data were removed; `data/traffickit.db` is now ignored and the workflow commits only fingerprint data.
 - History was rewritten to remove the old database and target-site data. To publish, re-add the remote and force-push.
@@ -110,6 +110,7 @@ flowchart LR
 | Traffic | `src/traffic` | `build_plan`, `summarize` |
 | Random | `src/rng` | BLAKE3 keyed derivation, ranges, indexes, hex |
 | Tags | `src/tags` | Opens your own page in blood-browser as itself and lists the tags that fire; analytics hits are dropped |
+| Browser | `src/browser` | Opens planned visits in blood-browser with the planned user agent, referrer, cookies and viewport so page JavaScript runs; reads rendered links and cookies |
 | App | `src/app` | CLI commands, SQLite-backed store, file and URL merge, plan save (optional JSON export), dry/live crawl by plan id or `latest` |
 | Schema | `schema.yaml`, `src/generated/tools.blood` | Tables, MCP tools, hooks, actions |
 
@@ -154,7 +155,7 @@ wrapper finds them, the same way CyberGTM's does:
 # optional JSON export of a plan (for reading or old tooling)
 .\traffickit.exe plan https://example.com --sitemap data/sitemap.example.xml --count 18 --hours 6 --country GB --seed 3 --out data/plan.example.json
 
-# dry-run the newest stored plan (default); add --live to send GETs through the Blood HTTP client
+# dry-run the newest stored plan (default); add --live to open each visit in blood-browser (page JavaScript runs)
 .\traffickit.exe crawl latest
 .\traffickit.exe crawl latest --live --limit 5
 .\traffickit.exe crawl latest --db data/other.db --profiles 20 --per-hours 24
@@ -187,13 +188,15 @@ URL when you have one are in `DOCS/fingerprints/SOURCES.md`.
   They wrote and read `data/traffickit.db` (SQLite: 24 fingerprints, 1 plan, 18 visits,
   18 profiles, 18 referrers, 6 pages, 3 runs); the old `data/fingerprints.json` and
   `data/plan.example.json` store files are removed.
-- **Not run:** `crawl --live` (no network request was sent), the GitHub Actions workflow (not
-  run on GitHub from here), and the MCP stdio transport (not built yet).
-- **Known gap:** live requests use Blood `pkg/http` with browser headers; the custom TLS
-  ClientHello / HTTP/2 preface built in `src/tls` and `src/h2` is not yet wired into the socket
-  layer. HPACK header blocks are encoded per engine policy but sent as one frame (split and
-  DATA frame caps are stored on `HpackPolicy`, not applied yet). `robots.txt` is not checked.
-  These are stated in `schema.yaml` and the docs.
+- **Not run:** the GitHub Actions workflow (not run on GitHub from here) and the MCP stdio
+  transport (not built yet). Live crawl was checked on becomeafish.com on 31 Dec 2026: one
+  planned visit returned HTTP 200 in blood-browser, ran page JavaScript and followed one
+  same-host rendered link.
+- **Known gap:** live visits need blood-browser (`$BLOOD_BROWSER`, `~/.blood-browser`, or PATH).
+  The custom TLS ClientHello / HTTP/2 preface built in `src/tls` and `src/h2` is not wired into
+  the browser transport. HPACK header blocks are encoded per engine policy but sent as one
+  frame (split and DATA frame caps are stored on `HpackPolicy`, not applied yet). `robots.txt`
+  is not checked by `crawl --live`. These are stated in `schema.yaml` and the docs.
 
 ## Docs
 
@@ -216,6 +219,6 @@ URL when you have one are in `DOCS/fingerprints/SOURCES.md`.
 
 ## Rules
 
-Use TrafficKit only on sites you own or have permission to test. Live crawl is opt-in, GET only,
-same host, and marked in `schema.yaml` as not yet checking `robots.txt`. See
-`DOCS/safety/RULES.md`.
+Use TrafficKit only on sites you own or have permission to test. Live crawl is opt-in, opens
+planned pages (with same-host links) in blood-browser so their JavaScript runs, and is marked in
+`schema.yaml` as not yet checking `robots.txt`. See `DOCS/safety/RULES.md`.

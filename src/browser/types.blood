@@ -1,0 +1,52 @@
+/// What one browser load of a planned page saw.
+namespace traffickit.browser
+
+/// A page loaded in blood-browser with its JavaScript run.
+@derive(std.Json)
+pub struct Page {
+    /// HTTP status of the page itself; `0` when it never answered.
+    pub status: u64 = 0,
+    /// Final address after redirects.
+    pub url: str = "",
+    pub title: str = "",
+    /// Absolute links present in the rendered DOM.
+    pub links: Vec<str> = [],
+    pub error: str = "",
+}
+
+/// One cookie from the browser's cookie jar.
+@derive(std.Json)
+pub struct CookiePair {
+    pub name: str = "",
+    pub value: str = "",
+}
+
+/// The browser's JSON answer around the page's own data.
+@derive(std.Json)
+priv struct Envelope {
+    pub status: u64 = 0,
+    pub url: str = "",
+    pub title: str = "",
+    pub data: str = "",
+    pub error: Option<BrowserFault> = .None,
+}
+
+@derive(std.Json)
+priv struct BrowserFault {
+    pub code: str = "",
+    pub message: str = "",
+}
+
+/// The data returned by `READER`.
+@derive(std.Json)
+priv struct Snapshot {
+    pub links: Vec<str> = [],
+}
+
+/// One entry in the JSON cookie jar written by blood-browser.
+@derive(std.Json)
+priv struct JarCookie {
+    pub name: str = "",
+    pub value: str = "",
+    pub domain: str = "",
+}

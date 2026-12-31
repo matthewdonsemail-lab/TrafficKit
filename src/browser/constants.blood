@@ -1,0 +1,11 @@
+/// Settings for loading a planned visit in blood-browser with page JavaScript enabled.
+namespace traffickit.browser
+
+/// How long scripts get to run after the page has loaded.
+pub const JS_DELAY_MS: u64 = 1000
+
+/// How long one page load may take before the browser gives up.
+pub const PAGE_TIMEOUT_MS: u64 = 30000
+
+/// Runs after the page: returns the links in the rendered DOM as JSON text.
+priv const READER: str = r#"JSON.stringify({links:Array.from(document.links).map(a=>a.href)})"#

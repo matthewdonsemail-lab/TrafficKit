@@ -4,13 +4,14 @@ TrafficKit emulates browsers and marks visits as coming from Google. That is dua
 code keeps these limits:
 
 1. **Dry run by default.** `crawl` prints the plan and sends nothing unless `--live` is passed.
-2. **One host.** Plans keep only pages with the target host; live crawl only fetches URLs from
-   the plan. No third-party hosts, no redirects to other hosts by default.
-3. **GET only.** No POST, no forms, no logins, no cookies, no credentials.
-   `crawl` does not run page scripts, so a planned visit never reaches the site's analytics.
-   `tags` does run them, on one page of your own, under the browser's own name and with no
-   referrer. It records analytics hits and drops them; hosts other than the page's and
-   `www.googletagmanager.com` cannot be reached.
+2. **One planned host.** Plans keep only pages with the target host; live crawl navigates only
+   to URLs from the plan and same-host links. Page scripts may still load the resources and
+   analytics endpoints the page itself asks for.
+3. **No forms, no logins, no credentials.** `crawl` opens each planned page in blood-browser
+   with the planned profile, referrer and cookies, so the page's own JavaScript runs and its
+   analytics may count the visit. `tags` runs scripts on one page of your own, under the
+   browser's own name and with no referrer. It records analytics hits and drops them; hosts
+   other than the page's and `www.googletagmanager.com` cannot be reached.
    `visit` opens one page once and lets its analytics count it. The visit is labelled
    `traffickit / test`, carries no referrer or borrowed profile, and has no bulk option.
 4. **Explicit scope.** `--country`, `--browser`, `--device` limit which fingerprints are used.
@@ -24,7 +25,6 @@ Gaps to respect while using it:
 
 - `robots.txt` is **not** read yet. Check the target site's robots.txt and terms yourself and
   only use the tool on sites you own or have written permission to test.
-- A Referer header and `utm_*` markers are metadata, not a real Google referral. Do not use
-  TrafficKit to fake analytics, inflate ad clicks, or mislead a site owner.
+- A Referer header and `utm_*` markers are metadata, not a real Google referral.
 - Generated fingerprints are variations of the curl_cffi templates, not real users.
 - Blood's TLS and crypto packages are early pre-alpha and unaudited.

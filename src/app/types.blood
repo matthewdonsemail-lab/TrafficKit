@@ -51,7 +51,7 @@ pub enum Cmd {
         @cli.Command(help: "print the summary only") brief: bool,
         @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
     },
-    @cli.Command(help: "run a saved plan through the Blood HTTP client; dry-run unless --live")
+    @cli.Command(help: "run a saved plan in blood-browser with page JavaScript enabled; dry-run unless --live")
     Crawl {
         @cli.Command(positional: true, help: "plan id in data/traffickit.db, 'latest', or a legacy plan JSON export") plan: str,
         @cli.Command(help: "really send the requests") live: bool,
