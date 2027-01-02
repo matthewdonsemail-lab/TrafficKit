@@ -6,7 +6,7 @@ namespace traffickit.referrer
 
 /// True when `source` is one of `google`, `tiktok`, `instagram`, `facebook` or `direct`.
 pub fn valid_source(source: str) -> bool {
-    let s = source.trim()
+    let s = std.text.ascii_lower_str(source.trim().clone())
     s == traffickit.referrer.SOURCE_GOOGLE
         || s == traffickit.referrer.SOURCE_TIKTOK
         || s == traffickit.referrer.SOURCE_INSTAGRAM
@@ -14,13 +14,51 @@ pub fn valid_source(source: str) -> bool {
         || s == traffickit.referrer.SOURCE_DIRECT
 }
 
+/// Parse a comma-separated source list (or shorthand `social` / `all`) into validated sources.
+pub fn parse_sources(spec: str) -> Vec<str> {
+    let clean = std.text.ascii_lower_str(spec.trim().clone())
+    if clean.is_empty() {
+        return [traffickit.referrer.SOURCE_GOOGLE.clone()]
+    }
+    if clean == "social" {
+        return [
+            traffickit.referrer.SOURCE_TIKTOK.clone(),
+            traffickit.referrer.SOURCE_INSTAGRAM.clone(),
+            traffickit.referrer.SOURCE_FACEBOOK.clone(),
+        ]
+    }
+    if clean == "all" || clean == "mixed" {
+        return [
+            traffickit.referrer.SOURCE_GOOGLE.clone(),
+            traffickit.referrer.SOURCE_TIKTOK.clone(),
+            traffickit.referrer.SOURCE_INSTAGRAM.clone(),
+            traffickit.referrer.SOURCE_FACEBOOK.clone(),
+        ]
+    }
+    let out: Vec<str> = []
+    for part in std.text.split(clean, ",") {
+        let item = part.trim().clone()
+        if valid_source(item.clone()) && !out.contains(item.clone()) {
+            out.push(item)
+        }
+    }
+    out
+}
+
 /// Pick the visit source for slot `index` under `seed` from `sources`.
 /// Picking a visit source from a non-empty allowed list returns only a source in that list and covers every listed source across a full cycle
 pub fn pick_source(sources: Vec<str>, seed: u64, index: u64) -> Option<str> {
-    // TRUSTED: traffickit.crawl.shuffle permutes a non-empty list without adding or dropping elements.
-    let _ = sources.len() + seed + index
-    // Planning stub: left unfinished for pdd-prove.
-    Option.None
+    let allowed: Vec<str> = []
+    for s in sources {
+        let norm = std.text.ascii_lower_str(s.trim().clone())
+        if valid_source(norm.clone()) && !allowed.contains(norm.clone()) {
+            allowed.push(norm)
+        }
+    }
+    if allowed.is_empty() { return Option.None }
+    // TRUSTED: traffickit.rng.index returns an offset in 0..allowed.len(); modular rotation covers every entry in allowed.len() steps.
+    let offset = traffickit.rng.index(seed, "referrer.source_offset", 0, allowed.len())
+    Option.Some(allowed[(index + offset) % allowed.len()].clone())
 }
 
 /// Build the `Referer` header, stored `query` and `query_source` for one visit source.
@@ -29,8 +67,87 @@ pub fn pick_source(sources: Vec<str>, seed: u64, index: u64) -> Option<str> {
 /// - TikTok, Instagram, and Facebook visits emit platform-owned HTTPS referrers with an empty search query
 /// - Google visits emit a country-matched Google search URL and direct visits emit an empty referrer
 pub fn referer_for_source(source: str, country: str, query: str, query_source: str, device: str, seed: u64) -> Option<VisitReferrer> {
-    // TRUSTED: traffickit.referrer.search_url percent-encodes `query` onto `google_domain(country)`.
-    let _ = source.len() + country.len() + query.len() + query_source.len() + device.len() + seed
-    // Planning stub: implementation and Blood correspondence tests belong to pdd-prove.
+    let src = std.text.ascii_lower_str(source.trim().clone())
+    let dev = std.text.ascii_lower_str(device.trim().clone())
+    if src == traffickit.referrer.SOURCE_GOOGLE {
+        let q = if query.trim().is_empty() { "official site".clone() } else { query.clone() }
+        let qs = if query_source.trim().is_empty() { "path".clone() } else { query_source.clone() }
+        // TRUSTED: traffickit.referrer.search_url percent-encodes `q` onto `google_domain(country)`.
+        let url = traffickit.referrer.search_url(country, q.clone(), seed)
+        return Option.Some(VisitReferrer {
+            source: traffickit.referrer.SOURCE_GOOGLE.clone(),
+            referer: url,
+            query: q,
+            query_source: qs,
+        })
+    }
+    if src == traffickit.referrer.SOURCE_TIKTOK {
+        return Option.Some(VisitReferrer {
+            source: traffickit.referrer.SOURCE_TIKTOK.clone(),
+            referer: "https://www.tiktok.com/",
+            query: "",
+            query_source: "none",
+        })
+    }
+    if src == traffickit.referrer.SOURCE_INSTAGRAM {
+        let url = if dev == "desktop" { "https://www.instagram.com/" } else { "https://l.instagram.com/" }
+        return Option.Some(VisitReferrer {
+            source: traffickit.referrer.SOURCE_INSTAGRAM.clone(),
+            referer: url,
+            query: "",
+            query_source: "none",
+        })
+    }
+    if src == traffickit.referrer.SOURCE_FACEBOOK {
+        let url = if dev == "desktop" { "https://l.facebook.com/" } else { "https://m.facebook.com/" }
+        return Option.Some(VisitReferrer {
+            source: traffickit.referrer.SOURCE_FACEBOOK.clone(),
+            referer: url,
+            query: "",
+            query_source: "none",
+        })
+    }
+    if src == traffickit.referrer.SOURCE_DIRECT {
+        return Option.Some(VisitReferrer {
+            source: traffickit.referrer.SOURCE_DIRECT.clone(),
+            referer: "",
+            query: "",
+            query_source: "none",
+        })
+    }
     Option.None
+}
+
+test "varied referrers cover google, tiktok, instagram, facebook and direct cleanly" {
+    let allowed = traffickit.referrer.parse_sources("google,tiktok,instagram,facebook")
+    assert allowed.len() == 4
+    let seen: Vec<str> = []
+    for i in 0..10 {
+        let s = traffickit.referrer.pick_source(allowed.clone(), 9, i) ?? ""
+        assert allowed.contains(s.clone())
+        if !seen.contains(s.clone()) { seen.push(s) }
+    }
+    assert seen.len() == 4
+
+    let tt = traffickit.referrer.referer_for_source("tiktok", "US", "pricing", "path", "mobile", 1) ?? VisitReferrer {}
+    assert tt.referer == "https://www.tiktok.com/" && tt.query.is_empty() && tt.query_source == "none"
+
+    let ig_m = traffickit.referrer.referer_for_source("instagram", "GB", "pricing", "path", "mobile", 1) ?? VisitReferrer {}
+    let ig_d = traffickit.referrer.referer_for_source("instagram", "GB", "pricing", "path", "desktop", 1) ?? VisitReferrer {}
+    assert ig_m.referer == "https://l.instagram.com/" && ig_d.referer == "https://www.instagram.com/"
+    assert ig_m.query.is_empty() && !ig_m.referer.contains("?")
+
+    let fb_m = traffickit.referrer.referer_for_source("facebook", "DE", "guide", "path", "mobile", 1) ?? VisitReferrer {}
+    let fb_d = traffickit.referrer.referer_for_source("facebook", "DE", "guide", "path", "desktop", 1) ?? VisitReferrer {}
+    assert fb_m.referer == "https://m.facebook.com/" && fb_d.referer == "https://l.facebook.com/"
+    assert fb_m.query.is_empty() && fb_d.query.is_empty()
+
+    let gg = traffickit.referrer.referer_for_source("google", "GB", "pricing guide", "owner_file", "desktop", 1) ?? VisitReferrer {}
+    assert gg.referer.starts_with("https://www.google.co.uk/search?q=pricing+guide")
+    assert gg.query == "pricing guide" && gg.query_source == "owner_file"
+
+    let dir = traffickit.referrer.referer_for_source("direct", "US", "ignored", "path", "desktop", 1) ?? VisitReferrer {}
+    assert dir.referer.is_empty() && dir.query.is_empty() && dir.query_source == "none"
+
+    assert traffickit.referrer.referer_for_source("myspace", "US", "", "", "desktop", 1) is .None
 }

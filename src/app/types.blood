@@ -44,6 +44,7 @@ pub enum Cmd {
         @cli.Command(default: "", help: "ISO country code to scope fingerprints and referrers") country: str,
         @cli.Command(default: "", help: "browser to scope fingerprints") browser: str,
         @cli.Command(default: "", help: "device to scope fingerprints: desktop, mobile, tablet") device: str,
+        @cli.Command(default: "google", help: "comma-separated visit sources: google,tiktok,instagram,facebook,direct (or 'social' / 'all')") sources: str,
         @cli.Command(default: "24", help: "hours to spread the visits over") hours: u64,
         @cli.Command(default: "0", help: "unix start time; 0 uses the current hour") start: i64,
         @cli.Command(default: "1", help: "plan seed") seed: u64,
@@ -74,13 +75,18 @@ pub enum Cmd {
         @cli.Command(default: "", help: "provider of the export: 2captcha") provider: str,
         @cli.Command(default: "", help: "pool file to write label|url|country|sticky_key lines to; credentials never go to stdout") out: str,
     },
-    @cli.Command(help: "list personas, 1-5 star reviews, statuses and bound pool claims in data/persona.db")
+    @cli.Command(help: "list or synthesize personas, 1-5 star reviews, statuses and bound pool claims in data/persona.db")
     Personas {
         @cli.Command(default: "", help: "ISO country code to filter by, such as GB or VN") country: str,
         @cli.Command(default: "", help: "language tag to filter by, such as en-GB or vi") language: str,
         @cli.Command(default: "", help: "status to filter by: draft, success, failed, error") status: str,
+        @cli.Command(help: "synthesize filler personas (4-5 stars, multilingual, Western EU / American / generic names)") synth: bool,
+        @cli.Command(default: "10", help: "number of filler personas to synthesize") count: u64,
+        @cli.Command(default: "1", help: "synthesis seed") seed: u64,
+        @cli.Command(help: "also claim a country-matched identity in data/pool.db for each synthesized persona") claim: bool,
         @cli.Command(help: "print as JSON") json: bool,
-        @cli.Command(default: "data/persona.db", help: "persona SQLite database to read") db: str,
+        @cli.Command(default: "data/persona.db", help: "persona SQLite database to read or write") db: str,
+        @cli.Command(default: "data/pool.db", help: "pool SQLite database when --claim is set") pool_db: str,
     },
     @cli.Command(help: "idempotently add a persona and 1-5 star review to data/persona.db, optionally claiming its pool.db identity")
     PersonaAdd {

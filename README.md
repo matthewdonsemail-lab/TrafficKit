@@ -178,11 +178,17 @@ wrapper finds them, the same way CyberGTM's does:
 # inspect stored proxy labels, countries and cooldowns in data/pool.db (no URLs or credentials shown)
 .\traffickit.exe proxies
 
-# idempotently add a persona + 1-5 star review to data/persona.db and claim a pool.db identity
+# synthesize 10 multilingual 4-5 star filler personas (Western EU, American, generic) into data/persona.db and claim pool.db identities
+.\traffickit.exe personas --synth --seed 1 --count 10 --claim
+
+# idempotently add a custom persona + 1-5 star review to data/persona.db and claim a pool.db identity
 .\traffickit.exe persona-add --first-name Amelia --last-name Clarke --country GB --language en-GB --review "Fast setup and clear docs." --stars 5 --status draft --idempotency-key review-gb-01 --claim
 .\traffickit.exe persona-claim review-gb-01
 .\traffickit.exe persona-status review-gb-01 --status success --note "published"
 .\traffickit.exe personas --country GB
+
+# build a plan mixing Google, TikTok, Instagram and Facebook referrers
+.\traffickit.exe plan https://example.com --sitemap data/sitemap.example.xml --sources google,tiktok,instagram,facebook --count 18 --hours 6 --seed 3
 .\traffickit.exe visit https://becomeafish.com/   # one real visit, shown in Analytics as traffickit / test
 .\traffickit.exe tags https://cyber.cheatingkit.com/   # exits 0 only when every tag the page asked for started
 # or by plan id, e.g. plan-3-1798624529

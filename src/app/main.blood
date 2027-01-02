@@ -147,9 +147,14 @@ fn do_pages(file: str, url: str, html: bool, as_json: bool) needs { std.sys.Fs, 
 }
 
 fn do_plan(target: str, pages_file: str, sitemap_file: str, prefix: str, queries_file: str, count: u64, country: str, browser: str, device: str,
-           hours: u64, start: i64, seed: u64, out: str, brief: bool, db: str, pool_db: str)
+           sources_arg: str, hours: u64, start: i64, seed: u64, out: str, brief: bool, db: str, pool_db: str)
     needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, http.Client }
     fails { std.sys.IoError, std.json.Bad, std.Malformed, sql.Error, http.ClientError } {
+    let parsed_sources = traffickit.referrer.parse_sources(sources_arg.clone())
+    if parsed_sources.is_empty() {
+        say("no valid visit sources in '${sources_arg}'; use google, tiktok, instagram, facebook or direct")?
+        return
+    }
     let now = seconds()
     let store = traffickit.store.live.load_or_seed_pool(pool_db.clone(), now)?
     let mut_pages: Vec<str> = []
@@ -217,7 +222,7 @@ fn do_plan(target: str, pages_file: str, sitemap_file: str, prefix: str, queries
     let start_at = if start > 0 { start } else { now - (now % 3600) }
     let window_secs = traffickit.pacing.hours_of_from_hours(hours)
     let scope = traffickit.fingerprint.Scope { country: country.clone(), browser: browser.clone(), device: device.clone() }
-    let plan = traffickit.traffic.build_plan(target.clone(), mut_pages, store, scope, count, start_at, window_secs, seed, now, queries)
+    let plan = traffickit.traffic.build_plan_with_sources(target.clone(), mut_pages, store, scope, count, start_at, window_secs, seed, now, queries, parsed_sources)
     if plan.visits.is_empty() {
         say("no visits: the fingerprint scope (${country} ${browser} ${device}) matched nothing, or the page list is empty")?
         return
@@ -238,7 +243,7 @@ fn do_plan(target: str, pages_file: str, sitemap_file: str, prefix: str, queries
         let shown = if plan.visits.len() < traffickit.SHOW_VISITS { plan.visits.len() } else { traffickit.SHOW_VISITS }
         for i in 0..shown {
             let v = plan.visits[i].clone()
-            say("  #${v.n} at ${v.at} ${v.browser}/${v.os}/${v.device}/${v.country} -> ${v.landing}")?
+            say("  #${v.n} at ${v.at} [${v.source}] ${v.browser}/${v.os}/${v.device}/${v.country} -> ${v.landing}")?
             say("      referer: ${v.referer}")?
             say("      query source: ${v.query_source}")?
         }
@@ -280,14 +285,38 @@ fn do_proxies(file: str, db: str) -> u8
     0
 }
 
-fn do_personas(country: str, language: str, status: str, as_json: bool, db: str) -> u8
+fn do_personas(country: str, language: str, status: str, synth: bool, count: u64, seed: u64, claim: bool, as_json: bool, db: str, pool_db: str) -> u8
     needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, sql.Error } {
     if !status.trim().is_empty() && !traffickit.persona.valid_status(std.text.ascii_lower_str(status.trim().clone())) {
         std.sys.Stdio.eprintln(traffickit.persona.explain_error(traffickit.persona.Error.InvalidStatus { status: status.trim().clone() }))
         return 1
     }
-    if db != traffickit.store.PERSONA_DB_PATH && !std.sys.Fs.exists(db.clone())? {
+    let now = seconds()
+    let mut_inserted: u64 = 0
+    let mut_replayed: u64 = 0
+    if synth {
+        let batch = traffickit.persona.synth_personas(seed, count, now)
+        for p in batch {
+            let saved = traffickit.store.live.save_persona(db.clone(), p.clone())?
+            if saved.1 { mut_inserted += 1 } else { mut_replayed += 1 }
+            if claim {
+                let row = saved.0
+                let claimed = try {
+                    traffickit.store.live.claim_pool_identity(pool_db.clone(), row.idempotency_key.clone(), row.id.clone(), row.country.clone(), "", "", now)?
+                } catch {
+                    traffickit.persona.Error.EmptyField { field } => return report_persona_err(traffickit.persona.Error.EmptyField { field }),
+                    traffickit.persona.Error.InvalidStars { stars } => return report_persona_err(traffickit.persona.Error.InvalidStars { stars }),
+                    traffickit.persona.Error.InvalidStatus { status } => return report_persona_err(traffickit.persona.Error.InvalidStatus { status }),
+                    traffickit.persona.Error.NotFound { key } => return report_persona_err(traffickit.persona.Error.NotFound { key }),
+                    traffickit.persona.Error.NoCompatibleFingerprint { country } => return report_persona_err(traffickit.persona.Error.NoCompatibleFingerprint { country }),
+                    traffickit.persona.Error.NoCompatibleProxy { country } => return report_persona_err(traffickit.persona.Error.NoCompatibleProxy { country }),
+                    e => fail e,
+                }
+                let _ = traffickit.store.live.bind_persona_claim(db.clone(), row.idempotency_key.clone(), claimed, now)?
+            }
+        }
+    } else if db != traffickit.store.PERSONA_DB_PATH && !std.sys.Fs.exists(db.clone())? {
         std.sys.Stdio.eprintln("no database at ${db}")
         return 1
     }
@@ -299,6 +328,9 @@ fn do_personas(country: str, language: str, status: str, as_json: bool, db: str)
     if as_json {
         say(std.json.encode(list))?
         return 0
+    }
+    if synth {
+        say("synthesized ${count} personas (seed=${seed}, inserted=${mut_inserted}, existing=${mut_replayed}) into ${db}")?
     }
     if list.is_empty() {
         say("no personas stored in ${db}")?
@@ -904,11 +936,11 @@ fn run(cmd: Cmd) -> u8
         .Profile { fingerprint_id, variant, .. } => { do_profile(fingerprint_id, variant)?; 0 },
         .Tls { profile_name, host } => { do_tls(profile_name, host)?; 0 },
         .Pages { file, url, html, json } => { do_pages(file, url, html, json)?; 0 },
-        .Plan { target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief, db, pool_db } => { do_plan(target, pages, sitemap, prefix, queries, count, country, browser, device, hours, start, seed, out, brief, db, pool_db)?; 0 },
+        .Plan { target, pages, sitemap, prefix, queries, count, country, browser, device, sources, hours, start, seed, out, brief, db, pool_db } => { do_plan(target, pages, sitemap, prefix, queries, count, country, browser, device, sources, hours, start, seed, out, brief, db, pool_db)?; 0 },
         .Crawl { plan, proxy_url, proxy_file, limit, profiles, per_hours, db, pool_db } => crawl_alone(plan, proxy_url, proxy_file, limit, profiles, per_hours, db, pool_db)?,
         .Proxies { file, db } => do_proxies(file, db)?,
         .ProxiesImport { file, provider, out } => do_proxies_import(file, provider, out)?,
-        .Personas { country, language, status, json, db } => do_personas(country, language, status, json, db)?,
+        .Personas { country, language, status, synth, count, seed, claim, json, db, pool_db } => do_personas(country, language, status, synth, count, seed, claim, json, db, pool_db)?,
         .PersonaAdd { first_name, last_name, country, language, review, stars, status, idempotency_key, claim, json, db, pool_db } => do_persona_add(first_name, last_name, country, language, review, stars, status, idempotency_key, claim, json, db, pool_db)?,
         .PersonaClaim { idempotency_key, country, browser, device, json, db, pool_db } => do_persona_claim(idempotency_key, country, browser, device, json, db, pool_db)?,
         .PersonaStatus { key, status, note, json, db } => do_persona_status(key, status, note, json, db)?,

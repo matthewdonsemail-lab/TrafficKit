@@ -15,23 +15,23 @@
    - `data/pool.db` (`pool`): `fingerprints`, `profiles`, `proxies`, `pool_claims`, `pool_runs`.
    - `data/persona.db` (`persona`): `personas` (`first_name`, `last_name`, `country`, `language`, `review`, `stars` 1–5, `status` in `draft | success | failed | error`, and unique `idempotency_key` referencing `pool_claims.idempotency_key`).
    - `data/traffickit.db` (`traffickit`): `plans`, `pages`, `referrers`, `visits`, `sessions`, `cookies`, `session_events`, `runs`.
-2. `enums` — `fingerprint_state`, `plan_state`, `visit_state`, `visit_source`, `run_state`,
-   `persona_status`, `claim_state`.
+2. `enums` — `fingerprint_state`, `plan_state`, `visit_state`, `visit_source` (`google`, `tiktok`,
+   `instagram`, `facebook`, `direct`), `run_state`, `persona_status`, `claim_state`.
 3. `tables` — every table declares `database: pool | persona | traffickit`.
    `src/store/constants.blood` holds the matching `pool_schema_statements`,
    `persona_schema_statements` and `plan_schema_statements`, and `src/store/types.blood`
    holds one `sql.Row` Blood struct per table. JSON is only used at the edges (`--from`, `--json`, `--out`).
-4. `mcp.tools` — fifteen tools, each wrapping a CLI command:
+4. `mcp.tools` — sixteen tools, each wrapping a CLI command:
    `fingerprintsSummary`, `fingerprintsRefresh`, `profileDerive`, `tlsDigest`, `pagesList`,
-   `trafficPlan`, `trafficCrawl`, `proxiesList`, `proxiesStore`, `personasList`, `personaAdd`,
-   `personaClaim`, `personaStatus`, `tagsCheck`, `visitOnce`.
+   `trafficPlan`, `trafficCrawl`, `proxiesList`, `proxiesStore`, `personasList`, `personasSynth`,
+   `personaAdd`, `personaClaim`, `personaStatus`, `tagsCheck`, `visitOnce`.
    `src/generated/tools.blood` holds `TOOL_*` and `ACTION_*` constants with the same names; it is
    kept in step by hand (TrafficKit stays Blood-only).
 5. `hooks.log_hooks` — the same event shape as log's `.agents/hooks.json`, with commands that
    call the built CLI (`version`, `fingerprints --json`).
 6. `actions` — `refreshFingerprints`, `scopeFingerprints`, `discoverPages`, `planTraffic`,
-   `crawlPlan`, `listProxies`, `storeProxies`, `listPersonas`, `addPersona`, `claimPoolIdentity`,
-   `setPersonaStatus`, `checkTags`.
+   `crawlPlan`, `listProxies`, `storeProxies`, `listPersonas`, `synthPersonas`, `addPersona`,
+   `claimPoolIdentity`, `setPersonaStatus`, `checkTags`.
 
 ## Idempotency across `persona.db` and `pool.db`
 
