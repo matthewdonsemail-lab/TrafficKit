@@ -1,12 +1,74 @@
-/// Store calls for a command that runs for hours, such as `crawl`. Each one opens the database,
-/// does its work and closes it again.
+/// Per-call open-and-close SQLite helpers across `data/traffickit.db`, `data/pool.db` and
+/// `data/persona.db`.
 ///
-/// Blood's SQLite holds an exclusive lock on the file for as long as a writer has it open on
-/// Windows, in every journal mode, so a crawl that kept it open would shut every other command out.
+/// Blood's SQLite holds an exclusive lock on a file for as long as a writer has it open on
+/// Windows, in every journal mode, so commands that touch multiple stores or run for hours
+/// open one database, finish that query or write transaction, leave it in rollback journal
+/// mode, and close it immediately.
 namespace traffickit.store.live
 
 /// How long a save waits for another program to let go of the database.
 pub const BUSY_MS: u64 = 60_000
+
+pub fn ensure_parent(db: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.path.parent_view(db) is .Some(dir) {
+        if !dir.is_empty() {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+    }
+}
+
+pub fn load_or_seed_pool(pool_db: str, now: i64) -> traffickit.fingerprint.FingerprintStore
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    ensure_parent(pool_db.clone())?
+    provide { sql.sqlite.Open(pool_db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.ensure_pool_schema()?
+        if traffickit.store.is_empty()? {
+            let s = traffickit.fingerprint.synth(1, traffickit.fingerprint.DEFAULT_COUNT, now)
+            traffickit.store.save_fingerprints(s.clone(), "fresh", now)?
+            return s
+        }
+        traffickit.store.load_fingerprints()?
+    }
+}
+
+pub fn save_fingerprints(pool_db: str, store: traffickit.fingerprint.FingerprintStore, state: str, now: i64)
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    ensure_parent(pool_db.clone())?
+    provide { sql.sqlite.Open(pool_db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.save_fingerprints(store, state, now)?
+    }
+}
+
+pub fn save_profiles(pool_db: str, profiles: Vec<traffickit.profile.UserAgentProfile>)
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    ensure_parent(pool_db.clone())?
+    provide { sql.sqlite.Open(pool_db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.save_profiles(profiles)?
+    }
+}
+
+pub fn load_profiles(pool_db: str, ids: Vec<str>) -> Vec<traffickit.profile.UserAgentProfile>
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    ensure_parent(pool_db.clone())?
+    provide { sql.sqlite.Open(pool_db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.load_profiles(ids)?
+    }
+}
+
+pub fn save_plan(db: str, pool_db: str, plan: traffickit.traffic.Plan, now: i64)
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    save_profiles(pool_db, plan.profiles.clone())?
+    ensure_parent(db.clone())?
+    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.save_plan_rows(plan, now)?
+    }
+}
 
 pub fn latest_plan_id(db: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
     provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
@@ -15,32 +77,105 @@ pub fn latest_plan_id(db: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock 
     }
 }
 
-pub fn load_plan(db: str, plan_id: str) -> traffickit.traffic.Plan needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
-    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+pub fn load_plan(db: str, pool_db: str, plan_id: str) -> traffickit.traffic.Plan
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    let base = provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
         defer traffickit.store.rest()
-        traffickit.store.load_plan(plan_id)?
+        traffickit.store.load_plan_rows(plan_id)?
+    }
+    let ids = traffickit.store.plan_profile_ids(base.clone())
+    let profiles = load_profiles(pool_db, ids)?
+    traffickit.traffic.Plan {
+        id: base.id,
+        target: base.target,
+        host: base.host,
+        generated_at: base.generated_at,
+        start: base.start,
+        window_secs: base.window_secs,
+        seed: base.seed,
+        country: base.country,
+        browser: base.browser,
+        visits: base.visits,
+        profiles: profiles,
     }
 }
 
-pub fn load_proxies(db: str) -> Vec<traffickit.store.ProxyRow> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
-    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+pub fn load_proxies(pool_db: str) -> Vec<traffickit.store.ProxyRow> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    ensure_parent(pool_db.clone())?
+    provide { sql.sqlite.Open(pool_db, .{ busy_ms: BUSY_MS }) } {
         defer traffickit.store.rest()
         traffickit.store.load_proxies()?
     }
 }
 
-pub fn save_proxies(db: str, entries: Vec<traffickit.proxy.ProxyEntry>) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
-    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+pub fn save_proxies(pool_db: str, entries: Vec<traffickit.proxy.ProxyEntry>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    ensure_parent(pool_db.clone())?
+    provide { sql.sqlite.Open(pool_db, .{ busy_ms: BUSY_MS }) } {
         defer traffickit.store.rest()
         traffickit.store.save_proxies(entries)?
     }
 }
 
-pub fn refresh_proxy_states(db: str, entries: Vec<traffickit.proxy.ProxyEntry>) -> Vec<traffickit.proxy.ProxyEntry>
-    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
-    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+pub fn refresh_proxy_states(pool_db: str, entries: Vec<traffickit.proxy.ProxyEntry>) -> Vec<traffickit.proxy.ProxyEntry>
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    ensure_parent(pool_db.clone())?
+    provide { sql.sqlite.Open(pool_db, .{ busy_ms: BUSY_MS }) } {
         defer traffickit.store.rest()
         traffickit.store.refresh_proxy_states(entries)?
+    }
+}
+
+pub fn claim_pool_identity(pool_db: str, idempotency_key: str, persona_id: str, country: str, browser: str, device: str, now: i64)
+    -> traffickit.persona.PoolClaim needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error, traffickit.persona.Error } {
+    ensure_parent(pool_db.clone())?
+    provide { sql.sqlite.Open(pool_db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.claim_pool_identity(idempotency_key, persona_id, country, browser, device, now)?
+    }
+}
+
+pub fn save_persona(persona_db: str, persona: traffickit.persona.Persona) -> (traffickit.persona.Persona, bool)
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    ensure_parent(persona_db.clone())?
+    provide { sql.sqlite.Open(persona_db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.save_persona(persona)?
+    }
+}
+
+pub fn find_persona(persona_db: str, key: str) -> Option<traffickit.persona.Persona>
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    ensure_parent(persona_db.clone())?
+    provide { sql.sqlite.Open(persona_db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.find_persona(key)?
+    }
+}
+
+pub fn list_personas(persona_db: str, scope: traffickit.persona.PersonaScope) -> Vec<traffickit.persona.Persona>
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    ensure_parent(persona_db.clone())?
+    provide { sql.sqlite.Open(persona_db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.list_personas(scope)?
+    }
+}
+
+pub fn bind_persona_claim(persona_db: str, key: str, claim: traffickit.persona.PoolClaim, now: i64)
+    -> Option<traffickit.persona.Persona> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+    ensure_parent(persona_db.clone())?
+    provide { sql.sqlite.Open(persona_db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.bind_persona_claim(key, claim, now)?
+    }
+}
+
+pub fn set_persona_status(persona_db: str, key: str, status: str, note: str, now: i64)
+    -> traffickit.persona.Persona needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error, traffickit.persona.Error } {
+    ensure_parent(persona_db.clone())?
+    provide { sql.sqlite.Open(persona_db, .{ busy_ms: BUSY_MS }) } {
+        defer traffickit.store.rest()
+        traffickit.store.set_persona_status(key, status, note, now)?
     }
 }
 
@@ -83,15 +218,15 @@ pub fn set_session_state(db: str, session_id: str, state: str, blocked_until: i6
     }
 }
 
-pub fn mark_proxy_used(db: str, id: str, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
-    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+pub fn mark_proxy_used(pool_db: str, id: str, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(pool_db, .{ busy_ms: BUSY_MS }) } {
         defer traffickit.store.rest()
         traffickit.store.mark_proxy_used(id, now)?
     }
 }
 
-pub fn mark_proxy_blocked(db: str, id: str, state: str, blocked_until: i64, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
-    provide { sql.sqlite.Open(db, .{ busy_ms: BUSY_MS }) } {
+pub fn mark_proxy_blocked(pool_db: str, id: str, state: str, blocked_until: i64, now: i64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(pool_db, .{ busy_ms: BUSY_MS }) } {
         defer traffickit.store.rest()
         traffickit.store.mark_proxy_blocked(id, state, blocked_until, now)?
     }
@@ -140,5 +275,51 @@ test "a live save lets go of the database and leaves it where an idle reader doe
             assert !traffickit.store.live.free(db)
         }
         assert traffickit.store.live.free(db)
+    }
+}
+
+test "pool.db, persona.db and traffickit.db stay split on disk and link by idempotency_key" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("tk-split")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let pool_db = "${dir}/pool.db"
+        let persona_db = "${dir}/persona.db"
+        let tk_db = "${dir}/traffickit.db"
+
+        let fps = traffickit.fingerprint.synth(5, 64, 1000)
+        traffickit.store.live.save_fingerprints(pool_db.clone(), fps.clone(), "fresh", 1000)?
+        let plan = traffickit.traffic.build_plan("https://example.com", ["https://example.com/", "https://example.com/docs"], fps,
+            traffickit.fingerprint.Scope { country: "GB", browser: "", device: "" }, 4, 1_800_000_000, 3600, 7, 1000, [])
+        traffickit.store.live.save_plan(tk_db.clone(), pool_db.clone(), plan.clone(), 1000)?
+        let loaded = traffickit.store.live.load_plan(tk_db.clone(), pool_db.clone(), plan.id.clone())?
+        assert loaded.visits.len() == 4 && loaded.profiles.len() == 4
+
+        let p = traffickit.persona.build("Minh", "Tran", "vn", "vi", "Solid tool.", 5, "draft", "idem-vn-minh", 1100)?
+        let saved = traffickit.store.live.save_persona(persona_db.clone(), p.clone())?
+        assert saved.1 == true
+        let claim = traffickit.store.live.claim_pool_identity(pool_db.clone(), "idem-vn-minh", p.id.clone(), "VN", "", "", 1100)?
+        let replay = traffickit.store.live.claim_pool_identity(pool_db.clone(), "idem-vn-minh", p.id.clone(), "VN", "", "", 1900)?
+        assert claim.profile_id == replay.profile_id && claim.fingerprint_id == replay.fingerprint_id
+        let _ = traffickit.store.live.bind_persona_claim(persona_db.clone(), "idem-vn-minh", claim.clone(), 1200)?
+        let done = traffickit.store.live.set_persona_status(persona_db.clone(), "idem-vn-minh", "success", "ok", 1300)?
+        assert done.status == "success" && done.profile_id == claim.profile_id
+
+        // Verify each SQLite file on disk holds ONLY its own tables.
+        provide { sql.sqlite.Open(pool_db, .{}) } {
+            defer traffickit.store.rest()
+            assert sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('plans', 'visits', 'personas')", [])? == 0
+            assert sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('fingerprints', 'profiles', 'proxies', 'pool_claims', 'pool_runs')", [])? == 5
+        }
+        provide { sql.sqlite.Open(persona_db, .{}) } {
+            defer traffickit.store.rest()
+            assert sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('plans', 'fingerprints', 'proxies')", [])? == 0
+            assert sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'personas'", [])? == 1
+        }
+        provide { sql.sqlite.Open(tk_db, .{}) } {
+            defer traffickit.store.rest()
+            assert sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('fingerprints', 'profiles', 'proxies', 'pool_claims', 'personas')", [])? == 0
+            assert sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('plans', 'visits', 'sessions')", [])? == 3
+        }
     }
 }

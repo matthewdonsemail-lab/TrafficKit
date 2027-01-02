@@ -1,13 +1,35 @@
-/// Where the SQLite store lives and the DDL that matches `schema.yaml`.
+/// Where the three TrafficKit SQLite stores live (`data/pool.db`, `data/persona.db`,
+/// `data/traffickit.db`) and the DDL statements that match `schema.yaml`.
 namespace traffickit.store
 
 pub const DB_PATH: str = "data/traffickit.db"
+pub const POOL_DB_PATH: str = "data/pool.db"
+pub const PERSONA_DB_PATH: str = "data/persona.db"
 
-/// Table and index statements, in dependency order. Keep in step with `schema.yaml`.
-pub fn schema_statements() -> Vec<str> {
+/// Tables and indexes owned by `data/pool.db`. Keep in step with `schema.yaml`.
+pub fn pool_schema_statements() -> Vec<str> {
     let out: Vec<str> = []
     out.push("CREATE TABLE IF NOT EXISTS fingerprints (id TEXT PRIMARY KEY, browser TEXT NOT NULL, version TEXT NOT NULL, engine TEXT NOT NULL, os TEXT NOT NULL, device TEXT NOT NULL, country TEXT NOT NULL, locale TEXT NOT NULL, accept_language TEXT NOT NULL, timezone TEXT NOT NULL, user_agent TEXT NOT NULL, platform TEXT NOT NULL, sec_ch_ua TEXT NOT NULL DEFAULT '', sec_ch_ua_mobile TEXT NOT NULL DEFAULT '', sec_ch_ua_platform TEXT NOT NULL DEFAULT '', viewport_w INTEGER NOT NULL, viewport_h INTEGER NOT NULL, tls_profile TEXT NOT NULL, ja3 TEXT NOT NULL, ja4 TEXT NOT NULL, h2_settings TEXT NOT NULL, h2_window_update INTEGER NOT NULL, header_order TEXT NOT NULL, source TEXT NOT NULL, refreshed_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'fresh')")
     out.push("CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, fingerprint_id TEXT NOT NULL, browser TEXT NOT NULL DEFAULT '', os TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '', user_agent TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '', locale TEXT NOT NULL DEFAULT '', timezone TEXT NOT NULL DEFAULT '', viewport_w INTEGER NOT NULL DEFAULT 0, viewport_h INTEGER NOT NULL DEFAULT 0, screen_w INTEGER NOT NULL, screen_h INTEGER NOT NULL, device_memory_gb INTEGER NOT NULL, hardware_concurrency INTEGER NOT NULL, touch_points INTEGER NOT NULL, canvas_noise INTEGER NOT NULL, webgl_vendor TEXT NOT NULL, webgl_renderer TEXT NOT NULL, dwell_min_ms INTEGER NOT NULL, dwell_max_ms INTEGER NOT NULL, scroll_min_pct INTEGER NOT NULL, scroll_max_pct INTEGER NOT NULL, pages_min INTEGER NOT NULL, pages_max INTEGER NOT NULL, bounce_pct INTEGER NOT NULL, referrer_style TEXT NOT NULL, source TEXT NOT NULL)")
+    out.push("CREATE TABLE IF NOT EXISTS proxies (id TEXT PRIMARY KEY, label TEXT NOT NULL, url_ref TEXT NOT NULL, country TEXT NOT NULL DEFAULT '', sticky_key TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'active', last_used_at INTEGER NOT NULL DEFAULT 0, blocked_until INTEGER NOT NULL DEFAULT 0)")
+    out.push("CREATE TABLE IF NOT EXISTS pool_claims (idempotency_key TEXT PRIMARY KEY, persona_id TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', fingerprint_id TEXT NOT NULL, profile_id TEXT NOT NULL, proxy_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'claimed', claimed_at INTEGER NOT NULL)")
+    out.push("CREATE TABLE IF NOT EXISTS pool_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, seed INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'queued', note TEXT NOT NULL DEFAULT '')")
+    out.push("CREATE INDEX IF NOT EXISTS fingerprints_country ON fingerprints(country, browser)")
+    out.push("CREATE INDEX IF NOT EXISTS pool_claims_persona ON pool_claims(persona_id)")
+    out
+}
+
+/// Tables and indexes owned by `data/persona.db`. Keep in step with `schema.yaml`.
+pub fn persona_schema_statements() -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("CREATE TABLE IF NOT EXISTS personas (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, first_name TEXT NOT NULL, last_name TEXT NOT NULL, country TEXT NOT NULL, language TEXT NOT NULL, review TEXT NOT NULL, stars INTEGER NOT NULL CHECK (stars >= 1 AND stars <= 5), status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'success', 'failed', 'error')), fingerprint_id TEXT NOT NULL DEFAULT '', profile_id TEXT NOT NULL DEFAULT '', proxy_id TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)")
+    out.push("CREATE INDEX IF NOT EXISTS personas_country_status ON personas(country, status)")
+    out
+}
+
+/// Tables and indexes owned by `data/traffickit.db`. Keep in step with `schema.yaml`.
+pub fn plan_schema_statements() -> Vec<str> {
+    let out: Vec<str> = []
     out.push("CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, target TEXT NOT NULL, host TEXT NOT NULL, generated_at INTEGER NOT NULL, start INTEGER NOT NULL, window_secs INTEGER NOT NULL, seed INTEGER NOT NULL, country TEXT NOT NULL DEFAULT '', browser TEXT NOT NULL DEFAULT '', visits INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'planned')")
     out.push("CREATE TABLE IF NOT EXISTS pages (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id TEXT NOT NULL, ord INTEGER NOT NULL, url TEXT NOT NULL, path TEXT NOT NULL)")
     out.push("CREATE TABLE IF NOT EXISTS referrers (id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id TEXT NOT NULL, country TEXT NOT NULL, google_domain TEXT NOT NULL, query TEXT NOT NULL, referer TEXT NOT NULL, landing TEXT NOT NULL, query_source TEXT NOT NULL DEFAULT '')")
@@ -15,13 +37,16 @@ pub fn schema_statements() -> Vec<str> {
     out.push("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, plan_id TEXT NOT NULL, visitor TEXT NOT NULL, fingerprint_id TEXT NOT NULL, profile_id TEXT NOT NULL, proxy_id TEXT NOT NULL DEFAULT '', exit_ip TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', timezone TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'active', blocked_until INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_at INTEGER NOT NULL)")
     out.push("CREATE TABLE IF NOT EXISTS cookies (session_id TEXT NOT NULL, host TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (session_id, host, name))")
     out.push("CREATE TABLE IF NOT EXISTS session_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, at INTEGER NOT NULL, url TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '')")
-    out.push("CREATE TABLE IF NOT EXISTS proxies (id TEXT PRIMARY KEY, label TEXT NOT NULL, url_ref TEXT NOT NULL, country TEXT NOT NULL DEFAULT '', sticky_key TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'active', last_used_at INTEGER NOT NULL DEFAULT 0, blocked_until INTEGER NOT NULL DEFAULT 0)")
     out.push("CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, seed INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'queued', note TEXT NOT NULL DEFAULT '')")
-    out.push("CREATE INDEX IF NOT EXISTS fingerprints_country ON fingerprints(country, browser)")
     out.push("CREATE INDEX IF NOT EXISTS visits_plan ON visits(plan_id, at)")
     out.push("CREATE INDEX IF NOT EXISTS visits_fingerprint ON visits(fingerprint_id)")
     out.push("CREATE INDEX IF NOT EXISTS referrers_plan ON referrers(plan_id)")
     out.push("CREATE INDEX IF NOT EXISTS sessions_plan ON sessions(plan_id)")
     out.push("CREATE INDEX IF NOT EXISTS session_events_session ON session_events(session_id, at)")
     out
+}
+
+/// Alias for `plan_schema_statements()` (the `data/traffickit.db` schema).
+pub fn schema_statements() -> Vec<str> {
+    plan_schema_statements()
 }

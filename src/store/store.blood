@@ -1,6 +1,10 @@
-/// SQLite store for TrafficKit: fingerprints, profiles, plans, pages, referrers, visits and
-/// runs, kept in `data/traffickit.db` through `sql.Row` Blood structs. JSON is no longer the
-/// store; it is only an import/export shape (`--from`, `--out`, `--json`).
+/// SQLite stores for TrafficKit:
+/// - `data/pool.db`: `fingerprints`, `profiles`, `proxies`, `pool_claims`, `pool_runs`
+/// - `data/persona.db`: `personas` (linked idempotently to `pool.db` by `idempotency_key`)
+/// - `data/traffickit.db`: `plans`, `pages`, `referrers`, `visits`, `sessions`, `cookies`,
+///   `session_events`, `runs`
+///
+/// Each store opens only its own DDL statements on disk. JSON is only an import/export shape.
 namespace traffickit.store
 
 priv fn join_u64(xs: Vec<u64>) -> str {
@@ -25,6 +29,10 @@ priv fn split_str(s: str) -> Vec<str> {
         if !t.is_empty() { out.push(t) }
     }
     out
+}
+
+fn join_str(xs: Vec<str>) -> str {
+    std.text.join(xs.clone(), ",")
 }
 
 priv fn fp_row(fp: traffickit.fingerprint.Fingerprint, state: str) -> FingerprintRow {
@@ -86,10 +94,6 @@ priv fn fp_from_row(r: FingerprintRow) -> traffickit.fingerprint.Fingerprint {
         source: r.source.clone(),
         refreshed_at: r.refreshed_at,
     }
-}
-
-fn join_str(xs: Vec<str>) -> str {
-    std.text.join(xs.clone(), ",")
 }
 
 priv fn profile_row(p: traffickit.profile.UserAgentProfile) -> ProfileRow {
@@ -155,6 +159,39 @@ priv fn profile_from_row(r: ProfileRow) -> traffickit.profile.UserAgentProfile {
         bounce_pct: r.bounce_pct.to_u64(),
         referrer_style: r.referrer_style.clone(),
         source: r.source.clone(),
+    }
+}
+
+priv fn claim_from_row(r: PoolClaimRow) -> traffickit.persona.PoolClaim {
+    traffickit.persona.PoolClaim {
+        idempotency_key: r.idempotency_key.clone(),
+        persona_id: r.persona_id.clone(),
+        country: r.country.clone(),
+        fingerprint_id: r.fingerprint_id.clone(),
+        profile_id: r.profile_id.clone(),
+        proxy_id: r.proxy_id.clone(),
+        state: r.state.clone(),
+        claimed_at: r.claimed_at,
+    }
+}
+
+priv fn persona_from_row(r: PersonaRow) -> traffickit.persona.Persona {
+    traffickit.persona.Persona {
+        id: r.id.clone(),
+        idempotency_key: r.idempotency_key.clone(),
+        first_name: r.first_name.clone(),
+        last_name: r.last_name.clone(),
+        country: r.country.clone(),
+        language: r.language.clone(),
+        review: r.review.clone(),
+        stars: r.stars.to_u64(),
+        status: r.status.clone(),
+        fingerprint_id: r.fingerprint_id.clone(),
+        profile_id: r.profile_id.clone(),
+        proxy_id: r.proxy_id.clone(),
+        note: r.note.clone(),
+        created_at: r.created_at,
+        updated_at: r.updated_at,
     }
 }
 
@@ -247,35 +284,45 @@ priv fn visit_from_row(r: VisitRow) -> traffickit.traffic.Visit {
     }
 }
 
-/// Create every table and index if the file is new or older. Safe to call on each command.
-pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
-    for s in traffickit.store.schema_statements() {
+/// Create `data/pool.db` tables and indexes (`fingerprints`, `profiles`, `proxies`,
+/// `pool_claims`, `pool_runs`).
+pub fn ensure_pool_schema() needs { sql.Db } fails { sql.Error } {
+    for s in traffickit.store.pool_schema_statements() {
         sql.exec_script(s.clone())?
     }
-    // Older files have a visits table without the behaviour column; ignore
-    // the duplicate-column error that a current table raises.
-    let _ = try {
-        sql.exec("ALTER TABLE visits ADD COLUMN behaviour TEXT NOT NULL DEFAULT '{}'", [])?
-    } catch {
-        _ => 0i64
-    }
-    let _ = try { sql.exec("ALTER TABLE referrers ADD COLUMN query_source TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
-    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN query_source TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
-    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN http_version TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
-    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN transport TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
-    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN proxy_label TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
-    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN ip_geo TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
     for col in ["browser", "os", "device", "user_agent", "platform", "locale", "timezone"] {
         let _ = try { sql.exec("ALTER TABLE profiles ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
     }
     for col in ["viewport_w", "viewport_h"] {
         let _ = try { sql.exec("ALTER TABLE profiles ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 0", [])? } catch { _ => 0i64 }
     }
-    // Older files stored profiles without the fingerprint identity fields. Recover them from
-    // the visit snapshot and its fingerprint so old plans still replay with the same profile.
-    let _ = try {
-        sql.exec("UPDATE profiles SET browser = COALESCE((SELECT browser FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), browser), os = COALESCE((SELECT os FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), os), device = COALESCE((SELECT device FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), device), user_agent = COALESCE((SELECT user_agent FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), user_agent), viewport_w = COALESCE((SELECT viewport_w FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), viewport_w), viewport_h = COALESCE((SELECT viewport_h FROM visits WHERE visits.profile_id = profiles.id LIMIT 1), viewport_h), platform = COALESCE((SELECT platform FROM fingerprints WHERE fingerprints.id = profiles.fingerprint_id LIMIT 1), platform), locale = COALESCE((SELECT locale FROM fingerprints WHERE fingerprints.id = profiles.fingerprint_id LIMIT 1), locale), timezone = COALESCE((SELECT timezone FROM fingerprints WHERE fingerprints.id = profiles.fingerprint_id LIMIT 1), timezone) WHERE browser = ''", [])?
-    } catch { _ => 0i64 }
+}
+
+/// Create `data/persona.db` tables and indexes (`personas`).
+pub fn ensure_persona_schema() needs { sql.Db } fails { sql.Error } {
+    for s in traffickit.store.persona_schema_statements() {
+        sql.exec_script(s.clone())?
+    }
+}
+
+/// Create `data/traffickit.db` tables and indexes (`plans`, `pages`, `referrers`, `visits`,
+/// `sessions`, `cookies`, `session_events`, `runs`).
+pub fn ensure_plan_schema() needs { sql.Db } fails { sql.Error } {
+    for s in traffickit.store.plan_schema_statements() {
+        sql.exec_script(s.clone())?
+    }
+    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN behaviour TEXT NOT NULL DEFAULT '{}'", [])? } catch { _ => 0i64 }
+    let _ = try { sql.exec("ALTER TABLE referrers ADD COLUMN query_source TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN query_source TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN http_version TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN transport TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN proxy_label TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+    let _ = try { sql.exec("ALTER TABLE visits ADD COLUMN ip_geo TEXT NOT NULL DEFAULT ''", [])? } catch { _ => 0i64 }
+}
+
+/// Alias for `ensure_plan_schema()`.
+pub fn ensure_schema() needs { sql.Db } fails { sql.Error } {
+    ensure_plan_schema()?
 }
 
 /// Leaves the file in rollback mode before it is closed. In WAL mode another program that only
@@ -285,22 +332,22 @@ pub fn rest() needs { sql.sqlite.Sqlite } {
     let _ = (try sql.sqlite.Sqlite.pragma_exec("journal_mode = DELETE")).ok()
 }
 
-/// True when the fingerprints table has no rows.
+/// True when `pool.db`'s `fingerprints` table has no rows.
 pub fn is_empty() -> bool needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_pool_schema()?
     (sql.scalar<i64>("SELECT count(*) FROM fingerprints", [])?).to_u64() == 0
 }
 
-/// Number of fingerprints in the store.
+/// Number of fingerprints in `pool.db`.
 pub fn count_fingerprints() -> u64 needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_pool_schema()?
     (sql.scalar<i64>("SELECT count(*) FROM fingerprints", [])?).to_u64()
 }
 
-/// Record a run in the `runs` table.
+/// Record a run in `traffickit.db`'s `runs` table.
 pub fn record_run(kind: str, seed: u64, started_at: i64, ended_at: i64, state: str, note: str)
     needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_plan_schema()?
     let _ = sql.exec("INSERT INTO runs (kind, seed, started_at, ended_at, state, note) VALUES (?, ?, ?, ?, ?, ?)",
         [sql.text(kind.clone()), sql.int(seed.to_i64()), sql.int(started_at), sql.int(ended_at), sql.text(state.clone()), sql.text(note.clone())])?
 }
@@ -324,28 +371,28 @@ priv fn write_store_meta(store: traffickit.fingerprint.FingerprintStore, state: 
     for fp in store.fingerprints {
         insert_fingerprint(fp, state.clone())?
     }
-    let _ = sql.exec("INSERT INTO runs (kind, seed, started_at, ended_at, state, note) VALUES (?, ?, ?, ?, ?, ?)",
+    let _ = sql.exec("INSERT INTO pool_runs (kind, seed, started_at, ended_at, state, note) VALUES (?, ?, ?, ?, ?, ?)",
         [sql.text("fingerprints.refresh"), sql.int(0), sql.int(now), sql.int(now), sql.text("done"), sql.text(store.source.clone())])?
     count
 }
 
-/// Replace the fingerprint table with `store` in one transaction and log a run.
+/// Replace `pool.db`'s `fingerprints` table with `store` in one transaction and log a pool run.
 pub fn save_fingerprints(store: traffickit.fingerprint.FingerprintStore, state: str, now: i64)
     needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_pool_schema()?
     let _ = sql.tx_write(|mut tx: sql.Tx| -> i64 {
         provide { sql.InTx(tx.id()) } { write_store_meta(store.clone(), state.clone(), now)? }
     })?
 }
 
-/// Read the whole fingerprint store back. Order is insertion order (rowid).
+/// Read the whole fingerprint store back from `pool.db`. Order is insertion order (rowid).
 pub fn load_fingerprints() -> traffickit.fingerprint.FingerprintStore needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_pool_schema()?
     let rows = sql.query_as<FingerprintRow>("SELECT * FROM fingerprints ORDER BY rowid", [])?
     let fps: Vec<traffickit.fingerprint.Fingerprint> = []
     for r in rows { fps.push(fp_from_row(r)) }
-    let mut_source = sql.scalar_opt<str>("SELECT note FROM runs WHERE kind LIKE 'fingerprints%' ORDER BY id DESC LIMIT 1", [])? ?? ""
-    let mut_at = sql.scalar_opt<i64>("SELECT MAX(ended_at) FROM runs WHERE kind LIKE 'fingerprints%'", [])? ?? 0
+    let mut_source = sql.scalar_opt<str>("SELECT note FROM pool_runs WHERE kind LIKE 'fingerprints%' ORDER BY id DESC LIMIT 1", [])? ?? ""
+    let mut_at = sql.scalar_opt<i64>("SELECT MAX(ended_at) FROM pool_runs WHERE kind LIKE 'fingerprints%'", [])? ?? 0
     if mut_source.is_empty() && !fps.is_empty() { mut_source = fps[0].source.clone() }
     if mut_at == 0 && !fps.is_empty() { mut_at = fps[0].refreshed_at }
     traffickit.fingerprint.FingerprintStore {
@@ -368,7 +415,46 @@ priv fn insert_profile(p: traffickit.profile.UserAgentProfile) needs { sql.Db } 
          sql.text(r.referrer_style.clone()), sql.text(r.source.clone())])?
 }
 
-priv fn write_plan(plan: traffickit.traffic.Plan, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
+/// Save derived User Agent Profiles into `pool.db` in one transaction.
+pub fn save_profiles(profiles: Vec<traffickit.profile.UserAgentProfile>) needs { sql.Db } fails { sql.Error } {
+    ensure_pool_schema()?
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        provide { sql.InTx(tx.id()) } {
+            for p in profiles.clone() {
+                insert_profile(p)?
+            }
+            profiles.len().to_i64()
+        }
+    })?
+}
+
+/// Load derived User Agent Profiles by id from `pool.db`, preserving first-seen id order.
+pub fn load_profiles(ids: Vec<str>) -> Vec<traffickit.profile.UserAgentProfile> needs { sql.Db } fails { sql.Error } {
+    ensure_pool_schema()?
+    let out: Vec<traffickit.profile.UserAgentProfile> = []
+    let seen: Vec<str> = []
+    for id in ids {
+        if id.is_empty() || seen.contains(id.clone()) { continue }
+        seen.push(id.clone())
+        if sql.query_opt<ProfileRow>("SELECT * FROM profiles WHERE id = ?", [sql.text(id.clone())])? is .Some(r) {
+            out.push(profile_from_row(r))
+        }
+    }
+    out
+}
+
+/// Collect the distinct `profile_id` references from a plan's visits.
+pub fn plan_profile_ids(plan: traffickit.traffic.Plan) -> Vec<str> {
+    let ids: Vec<str> = []
+    for v in plan.visits {
+        if !v.profile_id.is_empty() && !ids.contains(v.profile_id.clone()) {
+            ids.push(v.profile_id.clone())
+        }
+    }
+    ids
+}
+
+priv fn write_plan_rows(plan: traffickit.traffic.Plan, now: i64) -> i64 needs { sql.Db } fails { sql.Error } {
     let plan_id = plan.id.clone()
     let _ = sql.exec("DELETE FROM visits WHERE plan_id = ?", [sql.text(plan_id.clone())])?
     let _ = sql.exec("DELETE FROM referrers WHERE plan_id = ?", [sql.text(plan_id.clone())])?
@@ -400,32 +486,28 @@ priv fn write_plan(plan: traffickit.traffic.Plan, now: i64) -> i64 needs { sql.D
              sql.int(vr.touch_points), sql.int(vr.canvas_noise), sql.int(vr.dwell_min_ms), sql.int(vr.dwell_max_ms),
              sql.int(vr.scroll_pct), sql.int(vr.pages_in_session), sql.int(vr.bounce_pct), sql.text(vr.behaviour.clone())])?
     }
-    for p in plan.profiles.clone() {
-        insert_profile(p)?
-    }
     let _ = sql.exec("INSERT INTO runs (kind, seed, started_at, ended_at, state, note) VALUES (?, ?, ?, ?, ?, ?)",
         [sql.text("plan.create"), sql.int(plan.seed.to_i64()), sql.int(now), sql.int(now), sql.text("done"), sql.text(plan_id.clone())])?
     plan.visits.len().to_i64()
 }
 
-/// Save a plan and its pages, referrers, visits and profiles in one transaction.
-pub fn save_plan(plan: traffickit.traffic.Plan, now: i64) needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+/// Save a plan's `plans`, `pages`, `referrers`, `visits` and `runs` rows in `traffickit.db`
+/// in one transaction. Derived profiles live in `pool.db` (`save_profiles`).
+pub fn save_plan_rows(plan: traffickit.traffic.Plan, now: i64) needs { sql.Db } fails { sql.Error } {
+    ensure_plan_schema()?
     let _ = sql.tx_write(|mut tx: sql.Tx| -> i64 {
-        provide { sql.InTx(tx.id()) } { write_plan(plan.clone(), now)? }
+        provide { sql.InTx(tx.id()) } { write_plan_rows(plan.clone(), now)? }
     })?
 }
 
-/// Load one plan by id, with its visits in order and the profiles it references.
-pub fn load_plan(plan_id: str) -> traffickit.traffic.Plan needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+/// Load one plan's `plans` and `visits` rows from `traffickit.db` (without `profiles`, which
+/// live in `pool.db` and are attached via `load_profiles`).
+pub fn load_plan_rows(plan_id: str) -> traffickit.traffic.Plan needs { sql.Db } fails { sql.Error } {
+    ensure_plan_schema()?
     let row = sql.query_one<PlanRow>("SELECT * FROM plans WHERE id = ?", [sql.text(plan_id.clone())])?
     let vrows = sql.query_as<VisitRow>("SELECT * FROM visits WHERE plan_id = ? ORDER BY n", [sql.text(plan_id.clone())])?
     let visits: Vec<traffickit.traffic.Visit> = []
     for vr in vrows { visits.push(visit_from_row(vr)) }
-    let prows = sql.query_as<ProfileRow>("SELECT * FROM profiles WHERE id IN (SELECT profile_id FROM visits WHERE plan_id = ?)", [sql.text(plan_id.clone())])?
-    let profiles: Vec<traffickit.profile.UserAgentProfile> = []
-    for pr in prows { profiles.push(profile_from_row(pr)) }
     traffickit.traffic.Plan {
         id: row.id.clone(),
         target: row.target.clone(),
@@ -437,20 +519,46 @@ pub fn load_plan(plan_id: str) -> traffickit.traffic.Plan needs { sql.Db } fails
         country: row.country.clone(),
         browser: row.browser.clone(),
         visits: visits,
+        profiles: [],
+    }
+}
+
+/// Save both plan rows and profiles into the current connection (used by single-memory tests).
+pub fn save_plan(plan: traffickit.traffic.Plan, now: i64) needs { sql.Db } fails { sql.Error } {
+    save_profiles(plan.profiles.clone())?
+    save_plan_rows(plan, now)?
+}
+
+/// Load plan rows and profiles from the current connection (used by single-memory tests).
+pub fn load_plan(plan_id: str) -> traffickit.traffic.Plan needs { sql.Db } fails { sql.Error } {
+    let base = load_plan_rows(plan_id)?
+    let ids = plan_profile_ids(base.clone())
+    let profiles = load_profiles(ids)?
+    traffickit.traffic.Plan {
+        id: base.id,
+        target: base.target,
+        host: base.host,
+        generated_at: base.generated_at,
+        start: base.start,
+        window_secs: base.window_secs,
+        seed: base.seed,
+        country: base.country,
+        browser: base.browser,
+        visits: base.visits,
         profiles: profiles,
     }
 }
 
-/// The id of the newest stored plan, if any.
+/// The id of the newest stored plan in `traffickit.db`, if any.
 pub fn latest_plan_id() -> Option<str> needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_plan_schema()?
     sql.scalar_opt<str>("SELECT id FROM plans ORDER BY generated_at DESC, rowid DESC LIMIT 1", [])?
 }
 
 /// Update one visit's state, HTTP status, transport fields and note after a crawl step.
 pub fn mark_visit(plan_id: str, n: u64, state: str, http_status: u64, note: str, http_version: str, transport: str, proxy_label: str, ip_geo: str)
     needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_plan_schema()?
     let _ = sql.exec("UPDATE visits SET state = ?, http_status = ?, note = ?, http_version = ?, transport = ?, proxy_label = ?, ip_geo = ? WHERE plan_id = ? AND n = ?",
         [sql.text(state.clone()), sql.int(http_status.to_i64()), sql.text(note.clone()), sql.text(http_version.clone()), sql.text(transport.clone()), sql.text(proxy_label.clone()), sql.text(ip_geo.clone()), sql.text(plan_id.clone()), sql.int(n.to_i64())])?
 }
@@ -460,13 +568,11 @@ pub fn mark_visit(plan_id: str, n: u64, state: str, http_status: u64, note: str,
 pub fn ensure_session(plan_id: str, session_id: str, visitor: str, fingerprint_id: str, profile_id: str,
                       proxy_id: str, exit_ip: str, country: str, timezone: str, now: i64)
     needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_plan_schema()?
     let _ = sql.exec("INSERT OR IGNORE INTO sessions (id, plan_id, visitor, fingerprint_id, profile_id, proxy_id, exit_ip, country, timezone, state, created_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
         [sql.text(session_id.clone()), sql.text(plan_id.clone()), sql.text(visitor.clone()), sql.text(fingerprint_id.clone()),
          sql.text(profile_id.clone()), sql.text(proxy_id.clone()), sql.text(exit_ip.clone()), sql.text(country.clone()),
          sql.text(timezone.clone()), sql.int(now), sql.int(now)])?
-    // Bind once: a session that already carries a proxy keeps it, and a row left empty by an
-    // earlier direct run takes this run's binding and observed geo without overwriting one.
     if !proxy_id.is_empty() {
         let _ = sql.exec("UPDATE sessions SET proxy_id = ?, exit_ip = ?, country = ?, timezone = ? WHERE id = ? AND (proxy_id IS NULL OR proxy_id = '')",
             [sql.text(proxy_id.clone()), sql.text(exit_ip.clone()), sql.text(country.clone()), sql.text(timezone.clone()), sql.text(session_id.clone())])?
@@ -476,7 +582,7 @@ pub fn ensure_session(plan_id: str, session_id: str, visitor: str, fingerprint_i
 
 /// The proxy id already bound to a session, if any.
 pub fn session_proxy_id(session_id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_plan_schema()?
     let found = sql.scalar_opt<str>("SELECT proxy_id FROM sessions WHERE id = ?", [sql.text(session_id.clone())])?
     match found {
         .Some(id) if !id.is_empty() => .Some(id),
@@ -484,10 +590,10 @@ pub fn session_proxy_id(session_id: str) -> Option<str> needs { sql.Db } fails {
     }
 }
 
-/// Store proxy metadata. A raw URL is never passed here; only `url_ref` and labels are kept.
-/// Existing health state is preserved so a cooldown survives the next run's pool refresh.
+/// Store proxy metadata in `pool.db`. A raw URL is never passed here; only `url_ref` and labels
+/// are kept. Existing health state is preserved so a cooldown survives the next pool refresh.
 pub fn save_proxies(entries: Vec<traffickit.proxy.ProxyEntry>) needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_pool_schema()?
     for e in entries {
         let existing = sql.query_opt<ProxyRow>("SELECT * FROM proxies WHERE id = ?", [sql.text(e.id.clone())])?
         if existing is .Some(_) {
@@ -501,14 +607,13 @@ pub fn save_proxies(entries: Vec<traffickit.proxy.ProxyEntry>) needs { sql.Db } 
     }
 }
 
-/// Read all stored proxy metadata, without any raw URL or credential.
+/// Read all stored proxy metadata from `pool.db`, without any raw URL or credential.
 pub fn load_proxies() -> Vec<ProxyRow> needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
-    let rows = sql.query_as<ProxyRow>("SELECT * FROM proxies ORDER BY id", [])?
-    rows
+    ensure_pool_schema()?
+    sql.query_as<ProxyRow>("SELECT * FROM proxies ORDER BY id", [])?
 }
 
-/// Refresh runtime pool entries with the health state saved in SQLite.
+/// Refresh runtime pool entries with the health state saved in `pool.db`.
 pub fn refresh_proxy_states(entries: Vec<traffickit.proxy.ProxyEntry>) -> Vec<traffickit.proxy.ProxyEntry>
     needs { sql.Db } fails { sql.Error } {
     let rows = load_proxies()?
@@ -527,32 +632,228 @@ pub fn refresh_proxy_states(entries: Vec<traffickit.proxy.ProxyEntry>) -> Vec<tr
     out
 }
 
-/// Record that a proxy was just used and clear an expired cooldown.
+/// Record in `pool.db` that a proxy was just used and clear an expired cooldown.
 pub fn mark_proxy_used(id: str, now: i64) needs { sql.Db } fails { sql.Error } {
     if id.is_empty() { return }
-    ensure_schema()?
+    ensure_pool_schema()?
     let _ = sql.exec("UPDATE proxies SET last_used_at = ?, state = 'active', blocked_until = 0 WHERE id = ?",
         [sql.int(now), sql.text(id.clone())])?
 }
 
-/// Cool a proxy down after a block, rate limit or proxy transport failure.
+/// Cool a proxy down in `pool.db` after a block, rate limit or proxy transport failure.
 pub fn mark_proxy_blocked(id: str, state: str, blocked_until: i64, now: i64) needs { sql.Db } fails { sql.Error } {
     if id.is_empty() { return }
-    ensure_schema()?
+    ensure_pool_schema()?
     let _ = sql.exec("UPDATE proxies SET state = ?, blocked_until = ?, last_used_at = ? WHERE id = ?",
         [sql.text(state.clone()), sql.int(blocked_until), sql.int(now), sql.text(id.clone())])?
 }
 
+/// Read an existing idempotent claim from `pool.db`, if any.
+pub fn load_pool_claim(idempotency_key: str) -> Option<traffickit.persona.PoolClaim> needs { sql.Db } fails { sql.Error } {
+    ensure_pool_schema()?
+    match sql.query_opt<PoolClaimRow>("SELECT * FROM pool_claims WHERE idempotency_key = ?", [sql.text(idempotency_key.trim().clone())])? {
+        .Some(r) => .Some(claim_from_row(r)),
+        .None => .None,
+    }
+}
+
+priv fn write_pool_claim(key: str, persona_id: str, want_country: str, browser: str, device: str, now: i64)
+    -> Result<traffickit.persona.PoolClaim, traffickit.persona.Error> needs { sql.Db } fails { sql.Error } {
+    if sql.query_opt<PoolClaimRow>("SELECT * FROM pool_claims WHERE idempotency_key = ?", [sql.text(key.clone())])? is .Some(existing) {
+        if existing.persona_id.is_empty() && !persona_id.is_empty() {
+            let _ = sql.exec("UPDATE pool_claims SET persona_id = ? WHERE idempotency_key = ?",
+                [sql.text(persona_id.clone()), sql.text(key.clone())])?
+            let updated = claim_from_row(existing)
+            updated.persona_id = persona_id.clone()
+            return .Ok(updated)
+        }
+        return .Ok(claim_from_row(existing))
+    }
+    let fp_count = (sql.scalar<i64>("SELECT count(*) FROM fingerprints", [])?).to_u64()
+    if fp_count == 0 {
+        // Auto-seed with 64 fingerprints so all 17 catalog countries have coverage on first claim.
+        let seeded = traffickit.fingerprint.synth(1, 64, now)
+        let _ = write_store_meta(seeded, "fresh", now)?
+    }
+    let fp_rows = sql.query_as<FingerprintRow>("SELECT * FROM fingerprints ORDER BY rowid", [])?
+    let fps: Vec<traffickit.fingerprint.Fingerprint> = []
+    for r in fp_rows { fps.push(fp_from_row(r)) }
+    let store = traffickit.fingerprint.FingerprintStore {
+        store_version: traffickit.fingerprint.STORE_VERSION,
+        refreshed_at: now,
+        source: traffickit.fingerprint.SOURCE_SYNTH,
+        fingerprints: fps,
+    }
+    let seed = traffickit.persona.key_seed(key.clone())
+    let scope = traffickit.fingerprint.Scope {
+        country: want_country.clone(),
+        browser: browser.clone(),
+        device: device.clone(),
+    }
+    let .Some(fp) = traffickit.fingerprint.pick(store, scope, seed) else {
+        return .Err(traffickit.persona.Error.NoCompatibleFingerprint { country: want_country.clone() })
+    }
+    let uap = traffickit.profile.derive(fp.clone(), seed)
+    insert_profile(uap.clone())?
+    let all_proxies = sql.query_as<ProxyRow>("SELECT * FROM proxies ORDER BY id", [])?
+    let proxy_id = "".clone()
+    if !all_proxies.is_empty() {
+        let choices: Vec<ProxyRow> = []
+        for px in all_proxies {
+            let country_ok = px.country.is_empty() || want_country.is_empty() || std.text.ascii_upper_str(px.country.clone()) == want_country
+            if px.blocked_until <= now && country_ok {
+                choices.push(px.clone())
+            }
+        }
+        if choices.is_empty() {
+            return .Err(traffickit.persona.Error.NoCompatibleProxy { country: want_country.clone() })
+        }
+        let idx = traffickit.rng.index(0, "pool.proxy:${key}", 0, choices.len())
+        proxy_id = choices[idx].id.clone()
+    }
+    let claim_country = if want_country.is_empty() { fp.country.clone() } else { want_country.clone() }
+    let _ = sql.exec("INSERT INTO pool_claims (idempotency_key, persona_id, country, fingerprint_id, profile_id, proxy_id, state, claimed_at) VALUES (?, ?, ?, ?, ?, ?, 'claimed', ?)",
+        [sql.text(key.clone()), sql.text(persona_id.clone()), sql.text(claim_country.clone()),
+         sql.text(fp.id.clone()), sql.text(uap.id.clone()), sql.text(proxy_id.clone()), sql.int(now)])?
+    .Ok(traffickit.persona.PoolClaim {
+        idempotency_key: key.clone(),
+        persona_id: persona_id.clone(),
+        country: claim_country,
+        fingerprint_id: fp.id,
+        profile_id: uap.id,
+        proxy_id: proxy_id,
+        state: "claimed",
+        claimed_at: now,
+    })
+}
+
+/// Idempotently claim a `(fingerprint_id, profile_id, proxy_id)` tuple from `pool.db` under
+/// `idempotency_key` in one write transaction. Calling again with the same `idempotency_key`
+/// returns the exact existing claim without allocating a new profile or proxy.
+pub fn claim_pool_identity(idempotency_key: str, persona_id: str, country: str, browser: str, device: str, now: i64)
+    -> traffickit.persona.PoolClaim needs { sql.Db } fails { sql.Error, traffickit.persona.Error } {
+    let key = idempotency_key.trim().clone()
+    if key.is_empty() {
+        fail traffickit.persona.Error.EmptyField { field: "idempotency_key" }
+    }
+    let want_country = std.text.ascii_upper_str(country.trim().clone())
+    ensure_pool_schema()?
+    let outcome = sql.tx_write(|mut tx: sql.Tx| -> Result<traffickit.persona.PoolClaim, traffickit.persona.Error> {
+        provide { sql.InTx(tx.id()) } {
+            write_pool_claim(key.clone(), persona_id.trim().clone(), want_country.clone(), browser.trim().clone(), device.trim().clone(), now)?
+        }
+    })?
+    match outcome {
+        .Ok(claim) => claim,
+        .Err(err) => fail err,
+    }
+}
+
+/// Idempotently insert a persona into `data/persona.db` by `idempotency_key`. Returns
+/// `(persona, true)` when newly inserted, or `(existing, false)` when `idempotency_key` already exists.
+pub fn save_persona(persona: traffickit.persona.Persona) -> (traffickit.persona.Persona, bool)
+    needs { sql.Db } fails { sql.Error } {
+    ensure_persona_schema()?
+    sql.tx_write(|mut tx: sql.Tx| -> (traffickit.persona.Persona, bool) {
+        provide { sql.InTx(tx.id()) } {
+            if sql.query_opt<PersonaRow>("SELECT * FROM personas WHERE idempotency_key = ?", [sql.text(persona.idempotency_key.clone())])? is .Some(existing) {
+                return (persona_from_row(existing), false)
+            }
+            let _ = sql.exec("INSERT INTO personas (id, idempotency_key, first_name, last_name, country, language, review, stars, status, fingerprint_id, profile_id, proxy_id, note, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [sql.text(persona.id.clone()), sql.text(persona.idempotency_key.clone()),
+                 sql.text(persona.first_name.clone()), sql.text(persona.last_name.clone()),
+                 sql.text(persona.country.clone()), sql.text(persona.language.clone()),
+                 sql.text(persona.review.clone()), sql.int(persona.stars.to_i64()),
+                 sql.text(persona.status.clone()), sql.text(persona.fingerprint_id.clone()),
+                 sql.text(persona.profile_id.clone()), sql.text(persona.proxy_id.clone()),
+                 sql.text(persona.note.clone()), sql.int(persona.created_at), sql.int(persona.updated_at)])?
+            (persona.clone(), true)
+        }
+    })?
+}
+
+/// Find one persona in `data/persona.db` by `id` or `idempotency_key`.
+pub fn find_persona(key: str) -> Option<traffickit.persona.Persona> needs { sql.Db } fails { sql.Error } {
+    ensure_persona_schema()?
+    let k = key.trim().clone()
+    if k.is_empty() { return .None }
+    match sql.query_opt<PersonaRow>("SELECT * FROM personas WHERE id = ? OR idempotency_key = ? LIMIT 1", [sql.text(k.clone()), sql.text(k)])? {
+        .Some(r) => .Some(persona_from_row(r)),
+        .None => .None,
+    }
+}
+
+/// List personas from `data/persona.db`, optionally scoped by country, language and status.
+pub fn list_personas(scope: traffickit.persona.PersonaScope) -> Vec<traffickit.persona.Persona>
+    needs { sql.Db } fails { sql.Error } {
+    ensure_persona_schema()?
+    let want_cc = std.text.ascii_upper_str(scope.country.trim().clone())
+    let want_lang = std.text.ascii_lower_str(scope.language.trim().clone())
+    let want_st = std.text.ascii_lower_str(scope.status.trim().clone())
+    let rows = sql.query_as<PersonaRow>("SELECT * FROM personas ORDER BY created_at, rowid", [])?
+    let out: Vec<traffickit.persona.Persona> = []
+    for r in rows {
+        if !want_cc.is_empty() && std.text.ascii_upper_str(r.country.clone()) != want_cc { continue }
+        if !want_lang.is_empty() && std.text.ascii_lower_str(r.language.clone()) != want_lang { continue }
+        if !want_st.is_empty() && std.text.ascii_lower_str(r.status.clone()) != want_st { continue }
+        out.push(persona_from_row(r))
+    }
+    out
+}
+
+/// Attach a `pool.db` claim's `fingerprint_id`, `profile_id` and `proxy_id` onto a persona in
+/// `data/persona.db` (matched by `id` or `idempotency_key`).
+pub fn bind_persona_claim(key: str, claim: traffickit.persona.PoolClaim, now: i64)
+    -> Option<traffickit.persona.Persona> needs { sql.Db } fails { sql.Error } {
+    ensure_persona_schema()?
+    let k = key.trim().clone()
+    let changed = sql.exec("UPDATE personas SET fingerprint_id = ?, profile_id = ?, proxy_id = ?, updated_at = ? WHERE id = ? OR idempotency_key = ?",
+        [sql.text(claim.fingerprint_id.clone()), sql.text(claim.profile_id.clone()), sql.text(claim.proxy_id.clone()),
+         sql.int(now), sql.text(k.clone()), sql.text(k.clone())])?
+    if changed == 0 { return .None }
+    find_persona(k)?
+}
+
+/// Move a persona in `data/persona.db` (by `id` or `idempotency_key`) to `draft`, `success`,
+/// `failed` or `error`, updating `note` when given.
+pub fn set_persona_status(key: str, status: str, note: str, now: i64)
+    -> traffickit.persona.Persona needs { sql.Db } fails { sql.Error, traffickit.persona.Error } {
+    let st = std.text.ascii_lower_str(status.trim().clone())
+    if !traffickit.persona.valid_status(st.clone()) {
+        fail traffickit.persona.Error.InvalidStatus { status: st }
+    }
+    let k = key.trim().clone()
+    if k.is_empty() {
+        fail traffickit.persona.Error.EmptyField { field: "key" }
+    }
+    ensure_persona_schema()?
+    let n = note.trim().clone()
+    let changed = if n.is_empty() {
+        sql.exec("UPDATE personas SET status = ?, updated_at = ? WHERE id = ? OR idempotency_key = ?",
+            [sql.text(st), sql.int(now), sql.text(k.clone()), sql.text(k.clone())])?
+    } else {
+        sql.exec("UPDATE personas SET status = ?, note = ?, updated_at = ? WHERE id = ? OR idempotency_key = ?",
+            [sql.text(st), sql.text(n), sql.int(now), sql.text(k.clone()), sql.text(k.clone())])?
+    }
+    if changed == 0 {
+        fail traffickit.persona.Error.NotFound { key: k }
+    }
+    match find_persona(k.clone())? {
+        .Some(p) => p,
+        .None => fail traffickit.persona.Error.NotFound { key: k },
+    }
+}
+
 /// Store or replace one cookie for a session and target host (never sent to other hosts).
 pub fn save_cookie(session_id: str, host: str, name: str, value: str, now: i64) needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_plan_schema()?
     let _ = sql.exec("INSERT OR REPLACE INTO cookies (session_id, host, name, value, updated_at) VALUES (?, ?, ?, ?, ?)",
         [sql.text(session_id.clone()), sql.text(host.clone()), sql.text(name.clone()), sql.text(value.clone()), sql.int(now)])?
 }
 
 /// Build the Cookie request header for a session and host from the saved cookie rows.
 pub fn session_cookies(session_id: str, host: str) -> str needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_plan_schema()?
     let rows = sql.query_as<CookieRow>("SELECT * FROM cookies WHERE session_id = ? AND host = ? ORDER BY name", [sql.text(session_id.clone()), sql.text(host.clone())])?
     let parts: Vec<str> = []
     for r in rows { parts.push("${r.name}=${r.value}") }
@@ -562,24 +863,33 @@ pub fn session_cookies(session_id: str, host: str) -> str needs { sql.Db } fails
 /// Record one session timeline event (page, dwell, scroll, blocked, rate_limited).
 pub fn record_event(session_id: str, at: i64, url: str, kind: str, value: str, note: str)
     needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_plan_schema()?
     let _ = sql.exec("INSERT INTO session_events (session_id, at, url, kind, value, note) VALUES (?, ?, ?, ?, ?, ?)",
         [sql.text(session_id.clone()), sql.int(at), sql.text(url.clone()), sql.text(kind.clone()), sql.text(value.clone()), sql.text(note.clone())])?
 }
 
 /// Mark a session blocked or rate limited with an optional unblock time.
 pub fn set_session_state(session_id: str, state: str, blocked_until: i64, note: str) needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    ensure_plan_schema()?
     let _ = sql.exec("UPDATE sessions SET state = ?, blocked_until = ?, note = ? WHERE id = ?",
         [sql.text(state.clone()), sql.int(blocked_until), sql.text(note.clone()), sql.text(session_id.clone())])?
 }
 
-/// Count rows in one of the store tables (`fingerprints`, `profiles`, `plans`, `pages`,
-/// `referrers`, `visits`, `runs`). The table name is checked against a fixed list.
+/// Count rows in one of the store tables across pool, persona or plan connections.
 pub fn table_count(table: str) -> u64 needs { sql.Db } fails { sql.Error } {
-    ensure_schema()?
+    if table == "fingerprints" || table == "profiles" || table == "proxies" || table == "pool_claims" || table == "pool_runs" {
+        ensure_pool_schema()?
+    } else if table == "personas" {
+        ensure_persona_schema()?
+    } else {
+        ensure_plan_schema()?
+    }
     let sql_text = if table == "fingerprints" { "SELECT count(*) FROM fingerprints"
         } else if table == "profiles" { "SELECT count(*) FROM profiles"
+        } else if table == "proxies" { "SELECT count(*) FROM proxies"
+        } else if table == "pool_claims" { "SELECT count(*) FROM pool_claims"
+        } else if table == "pool_runs" { "SELECT count(*) FROM pool_runs"
+        } else if table == "personas" { "SELECT count(*) FROM personas"
         } else if table == "plans" { "SELECT count(*) FROM plans"
         } else if table == "pages" { "SELECT count(*) FROM pages"
         } else if table == "referrers" { "SELECT count(*) FROM referrers"
@@ -588,12 +898,11 @@ pub fn table_count(table: str) -> u64 needs { sql.Db } fails { sql.Error } {
         } else if table == "sessions" { "SELECT count(*) FROM sessions"
         } else if table == "cookies" { "SELECT count(*) FROM cookies"
         } else if table == "session_events" { "SELECT count(*) FROM session_events"
-        } else if table == "proxies" { "SELECT count(*) FROM proxies"
         } else { "SELECT 0" }
     (sql.scalar<i64>(sql_text, [])?).to_u64()
 }
 
-test "fingerprints round-trip through sqlite row structs" {
+test "fingerprints round-trip through pool sqlite row structs" {
     provide { std.sys.Clock.Live, sql.sqlite.Memory } {
         let store = traffickit.fingerprint.synth(3, 8, 500)
         traffickit.store.save_fingerprints(store.clone(), "fresh", 500)?
@@ -607,7 +916,7 @@ test "fingerprints round-trip through sqlite row structs" {
         assert back.refreshed_at == 500
         assert back.source == store.source
         assert traffickit.store.table_count("fingerprints")? == 8
-        assert traffickit.store.table_count("runs")? == 1
+        assert traffickit.store.table_count("pool_runs")? == 1
         // Saving again replaces the store instead of duplicating rows.
         traffickit.store.save_fingerprints(store.clone(), "fresh", 600)?
         assert traffickit.store.count_fingerprints()? == 8
@@ -698,8 +1007,6 @@ test "proxy metadata saves without URLs and cooldowns persist across pool refres
         assert bound == "vn-a"
         let exit_ip = sql.scalar<str>("SELECT exit_ip FROM sessions WHERE id = ?", [sql.text("sess-1")])?
         assert exit_ip == "203.0.113.9"
-        // A session row left empty by an earlier direct run takes the binding without dropping
-        // one that is already bound.
         traffickit.store.ensure_session("plan-1", "sess-2", "v-2", "fp-2", "uap-2", "", "198.51.100.7", "VN", "Asia/Ho_Chi_Minh", 1000)?
         assert traffickit.store.session_proxy_id("sess-2")? is .None
         traffickit.store.ensure_session("plan-1", "sess-2", "v-2", "fp-2", "uap-2", "gb-a", "198.51.100.9", "GB", "Europe/London", 2000)?
@@ -713,30 +1020,42 @@ test "proxy metadata saves without URLs and cooldowns persist across pool refres
     }
 }
 
-test "old profile rows without identity columns are backfilled from their visits and fingerprints" {
+test "personas store idempotently and claim pool identities once per idempotency_key" {
     provide { std.sys.Clock.Live, sql.sqlite.Memory } {
-        let store = traffickit.fingerprint.synth(4, 12, 1000)
-        let pages: Vec<str> = ["https://example.com/"]
-        let plan = traffickit.traffic.build_plan("https://example.com", pages, store.clone(),
-            traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 3, 1_800_000_000, 3600, 5, 1000, [])
-        traffickit.store.save_fingerprints(store, "fresh", 1000)?
-        traffickit.store.save_plan(plan.clone(), 1000)?
-        // Simulate a database written before profiles carried the fingerprint identity fields.
-        let _ = sql.exec("UPDATE profiles SET browser = '', os = '', device = '', user_agent = '', platform = '', locale = '', timezone = '', viewport_w = 0, viewport_h = 0", [])?
-        traffickit.store.ensure_schema()?
-        let back = traffickit.store.load_plan(plan.id.clone())?
-        for i in 0..3 {
-            let got = traffickit.traffic.profile_for(back.clone(), back.visits[i].profile_id.clone()) ?? plan.profiles[0].clone()
-            let want = plan.profiles[i].clone()
-            assert got.browser == want.browser
-            assert got.os == want.os
-            assert got.device == want.device
-            assert got.user_agent == want.user_agent
-            assert got.platform == want.platform
-            assert got.locale == want.locale
-            assert got.timezone == want.timezone
-            assert got.viewport_w == want.viewport_w
-            assert got.viewport_h == want.viewport_h
-        }
+        let store = traffickit.fingerprint.synth(2, 64, 900)
+        traffickit.store.save_fingerprints(store, "fresh", 900)?
+        let proxies: Vec<traffickit.proxy.ProxyEntry> = [
+            traffickit.proxy.ProxyEntry { id: "gb-px-1", label: "gb-px-1", url: "http://127.0.0.1:8081", url_ref: "env:TK_GB_PX", country: "GB" },
+            traffickit.proxy.ProxyEntry { id: "vn-px-1", label: "vn-px-1", url: "http://127.0.0.1:8082", url_ref: "env:TK_VN_PX", country: "VN" },
+        ]
+        traffickit.store.save_proxies(proxies)?
+        let p = traffickit.persona.build("Amelia", "Clarke", "gb", "en-GB", "Clean setup and quick support.", 5, "draft", "idem-gb-amelia-1", 1000)?
+        let first_save = traffickit.store.save_persona(p.clone())?
+        assert first_save.1 == true
+        // Re-saving with the same idempotency_key returns the original row without duplicating.
+        let dup = traffickit.persona.build("Amelia", "Clarke", "GB", "en-GB", "Edited text ignored on replay.", 3, "failed", "idem-gb-amelia-1", 2000)?
+        let second_save = traffickit.store.save_persona(dup)?
+        assert second_save.1 == false
+        assert second_save.0.stars == 5 && second_save.0.status == "draft"
+        assert traffickit.store.table_count("personas")? == 1
+        // Claiming from pool.db with the same idempotency_key is idempotent.
+        let claim1 = traffickit.store.claim_pool_identity("idem-gb-amelia-1", p.id.clone(), "GB", "", "", 1000)?
+        assert claim1.country == "GB" && claim1.proxy_id == "gb-px-1"
+        assert !claim1.fingerprint_id.is_empty() && !claim1.profile_id.is_empty()
+        let claim2 = traffickit.store.claim_pool_identity("idem-gb-amelia-1", p.id.clone(), "GB", "", "", 3000)?
+        assert claim2.fingerprint_id == claim1.fingerprint_id
+        assert claim2.profile_id == claim1.profile_id
+        assert claim2.proxy_id == claim1.proxy_id
+        assert claim2.claimed_at == 1000
+        assert traffickit.store.table_count("pool_claims")? == 1
+        let bound = traffickit.store.bind_persona_claim("idem-gb-amelia-1", claim1.clone(), 1500)? ?? traffickit.persona.Persona {}
+        assert bound.profile_id == claim1.profile_id && bound.proxy_id == "gb-px-1"
+        // Lifecycle transitions: draft -> error -> failed -> success.
+        let errored = traffickit.store.set_persona_status("idem-gb-amelia-1", "error", "timeout", 1600)?
+        assert errored.status == "error" && errored.note == "timeout"
+        let ok = traffickit.store.set_persona_status(p.id.clone(), "success", "published", 1700)?
+        assert ok.status == "success" && ok.note == "published"
+        let listed = traffickit.store.list_personas(traffickit.persona.PersonaScope { country: "gb", language: "", status: "success" })?
+        assert listed.len() == 1 && listed[0].first_name == "Amelia"
     }
 }

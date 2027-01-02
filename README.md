@@ -16,8 +16,12 @@ visits.
 
 It uses **Blood only**: the dependency list is Blood's own `http` and `sql` / `sql.sqlite`
 packages; `vendors/curl_cffi` and `vendors/browserforge` are reference clones whose browser
-targets and header rules the Blood code mirrors. State lives in the SQLite file
-`data/traffickit.db`, read and written through `sql.Row` Blood structs (`src/store`).
+targets and header rules the Blood code mirrors. State lives in three split SQLite stores backed
+by `schema.yaml`: `data/pool.db` (fingerprints, derived UAP profiles, proxies, and idempotent
+`pool_claims`), `data/persona.db` (personas, 1–5 star reviews, and `draft | success | failed | error`
+statuses linked to `data/pool.db` by `idempotency_key`), and `data/traffickit.db` (plans, pages,
+referrers, visits, sessions, cookies, events, and runs), read and written through `sql.Row` Blood
+structs (`src/store`).
 
 ## Current status
 
@@ -106,7 +110,8 @@ flowchart LR
 | Area | Blood module | What it does |
 |---|---|---|
 | Fingerprints | `src/fingerprint` | curl_cffi-derived templates, 16-country table, `synth`, `decode_store`/`encode_store` (JSON import/export), `filter`, `count_by`, `merged`, `pick` |
-| Store | `src/store` | SQLite store (`data/traffickit.db`) via `sql.Row` Blood structs: tables `fingerprints`, `profiles`, `plans`, `pages`, `referrers`, `visits`, `sessions`, `cookies`, `session_events`, `proxies`, `runs`; save/load fingerprints and plans, proxy metadata/cooldowns, mark visits, record runs |
+| Store | `src/store` | Three split SQLite stores via `sql.Row` Blood structs: `data/pool.db` (`fingerprints`, `profiles`, `proxies`, `pool_claims`, `pool_runs`), `data/persona.db` (`personas`), and `data/traffickit.db` (`plans`, `pages`, `referrers`, `visits`, `sessions`, `cookies`, `session_events`, `runs`) |
+| Persona | `src/persona` | Persona validation (`first_name`, `last_name`, `country`, `language`, `review`, `stars` 1–5, `status` in `draft \| success \| failed \| error`) and deterministic keyed-BLAKE3 `idempotency_key` linking `data/persona.db` to `data/pool.db` |
 | Proxy | `src/proxy` | Proxy-file parsing (`label|url|country|sticky_key`), `env:NAME` URL refs, `{session}`/`{sticky}` placeholders, validation, deterministic country-matched selection, cooldown filtering and credential redaction |
 | UAP | `src/profile` | Derives per-visitor variation: screen, memory, threads, canvas noise, WebGL, dwell, scroll, session length, bounce |
 | TLS | `src/tls` | Browser TLS profiles (chrome154, chrome152_macos, chrome131_android, edge101, safari270, safari270_ios, firefox160), ClientHello builder, JA3 and JA4-style digests |
@@ -170,8 +175,14 @@ wrapper finds them, the same way CyberGTM's does:
 # proxy pool: one URL, or a file of label|url|country|sticky_key lines
 .\traffickit.exe crawl latest --proxy-url "env:TK_PROXY" --limit 5
 .\traffickit.exe crawl latest --proxy-file data/proxies.txt --limit 5
-# inspect stored proxy labels, countries and cooldowns (no URLs or credentials shown)
+# inspect stored proxy labels, countries and cooldowns in data/pool.db (no URLs or credentials shown)
 .\traffickit.exe proxies
+
+# idempotently add a persona + 1-5 star review to data/persona.db and claim a pool.db identity
+.\traffickit.exe persona-add --first-name Amelia --last-name Clarke --country GB --language en-GB --review "Fast setup and clear docs." --stars 5 --status draft --idempotency-key review-gb-01 --claim
+.\traffickit.exe persona-claim review-gb-01
+.\traffickit.exe persona-status review-gb-01 --status success --note "published"
+.\traffickit.exe personas --country GB
 .\traffickit.exe visit https://becomeafish.com/   # one real visit, shown in Analytics as traffickit / test
 .\traffickit.exe tags https://cyber.cheatingkit.com/   # exits 0 only when every tag the page asked for started
 # or by plan id, e.g. plan-3-1798624529

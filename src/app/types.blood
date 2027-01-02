@@ -3,7 +3,7 @@ namespace traffickit
 
 @derive(cli.Command)
 pub enum Cmd {
-    @cli.Command(help: "show, synthesize or merge the fingerprint store; scope and count fingerprints by country")
+    @cli.Command(help: "show, synthesize or merge the fingerprint pool in data/pool.db; scope and count fingerprints by country")
     Fingerprints {
         @cli.Command(default: "", help: "ISO country code to filter by, such as GB") country: str,
         @cli.Command(default: "", help: "browser to filter by: chrome, safari, firefox, edge") browser: str,
@@ -13,13 +13,13 @@ pub enum Cmd {
         @cli.Command(default: "24", help: "number of fingerprints to synthesize") count: u64,
         @cli.Command(default: "1", help: "synthesis seed") seed: u64,
         @cli.Command(default: "", help: "merge another FingerprintStore from a file path or URL") from: str,
-        @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
+        @cli.Command(default: "data/pool.db", help: "pool SQLite database to read and write") db: str,
     },
-    @cli.Command(help: "show one derived User Agent Profile for a fingerprint id")
+    @cli.Command(help: "show one derived User Agent Profile for a fingerprint id in data/pool.db")
     Profile {
         @cli.Command(positional: true) fingerprint_id: str,
         @cli.Command(default: "0", help: "variation index") variant: u64,
-        @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
+        @cli.Command(default: "data/pool.db", help: "pool SQLite database to read") db: str,
     },
     @cli.Command(help: "print the JA3/JA4 digest and ClientHello details for a curl_cffi profile")
     Tls {
@@ -33,7 +33,7 @@ pub enum Cmd {
         @cli.Command(help: "read --file as HTML links instead of a sitemap") html: bool,
         @cli.Command(help: "print as JSON") json: bool,
     },
-    @cli.Command(help: "build a crawl plan: pages in random order, profiles by country, Google referrers, paced over hours")
+    @cli.Command(help: "build a crawl plan: pages in random order, profiles from data/pool.db, Google referrers, paced over hours")
     Plan {
         @cli.Command(positional: true) target: str,
         @cli.Command(default: "", help: "file of page URLs, one per line") pages: str,
@@ -49,28 +49,71 @@ pub enum Cmd {
         @cli.Command(default: "1", help: "plan seed") seed: u64,
         @cli.Command(default: "", help: "also export the plan as JSON to this file (optional; the store is SQLite)") out: str,
         @cli.Command(help: "print the summary only") brief: bool,
-        @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
+        @cli.Command(default: "data/traffickit.db", help: "plan SQLite database to write") db: str,
+        @cli.Command(default: "data/pool.db", help: "pool SQLite database for fingerprints and derived profiles") pool_db: str,
     },
     @cli.Command(help: "run a saved plan in blood-browser with page JavaScript enabled")
     Crawl {
         @cli.Command(positional: true, help: "plan id in data/traffickit.db, 'latest', or a legacy plan JSON export") plan: str,
-        @cli.Command(default: "", help: "single proxy URL (http(s) or socks5), or env:NAME holding it; omitted means direct") proxy_url: str,
+        @cli.Command(default: "", help: "single proxy URL (http(s) or socks5), or env:NAME holding it; omitted means direct or pool.db") proxy_url: str,
         @cli.Command(default: "", help: "file of proxy entries: label|url|country|sticky_key; url may be env:NAME") proxy_file: str,
         @cli.Command(default: "0", help: "send at most this many visits; 0 means all") limit: u64,
         @cli.Command(default: "60", help: "at most this many profiles in each --per-hours; at least 1") profiles: u64,
         @cli.Command(default: "1", help: "the hours that --profiles is counted over, such as 24 for a daily cap") per_hours: u64,
-        @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
+        @cli.Command(default: "data/traffickit.db", help: "plan/session SQLite database to read and write") db: str,
+        @cli.Command(default: "data/pool.db", help: "pool SQLite database for fingerprints, profiles and proxies") pool_db: str,
     },
-    @cli.Command(help: "list stored proxies and their health state, or store a proxy pool from FILE without sending traffic")
+    @cli.Command(help: "list stored proxies and their health state in data/pool.db, or store a proxy pool from FILE without sending traffic")
     Proxies {
         @cli.Command(positional: true, default: "", help: "proxy pool file to store (label|url|country|sticky_key lines); empty lists") file: str,
-        @cli.Command(default: "data/traffickit.db", help: "SQLite database to read and write") db: str,
+        @cli.Command(default: "data/pool.db", help: "pool SQLite database to read and write") db: str,
     },
     @cli.Command(help: "convert a provider proxy export to a TrafficKit pool file")
     ProxiesImport {
         @cli.Command(positional: true) file: str,
         @cli.Command(default: "", help: "provider of the export: 2captcha") provider: str,
         @cli.Command(default: "", help: "pool file to write label|url|country|sticky_key lines to; credentials never go to stdout") out: str,
+    },
+    @cli.Command(help: "list personas, 1-5 star reviews, statuses and bound pool claims in data/persona.db")
+    Personas {
+        @cli.Command(default: "", help: "ISO country code to filter by, such as GB or VN") country: str,
+        @cli.Command(default: "", help: "language tag to filter by, such as en-GB or vi") language: str,
+        @cli.Command(default: "", help: "status to filter by: draft, success, failed, error") status: str,
+        @cli.Command(help: "print as JSON") json: bool,
+        @cli.Command(default: "data/persona.db", help: "persona SQLite database to read") db: str,
+    },
+    @cli.Command(help: "idempotently add a persona and 1-5 star review to data/persona.db, optionally claiming its pool.db identity")
+    PersonaAdd {
+        @cli.Command(default: "", help: "persona first name") first_name: str,
+        @cli.Command(default: "", help: "persona last name") last_name: str,
+        @cli.Command(default: "", help: "ISO country code, such as GB or VN") country: str,
+        @cli.Command(default: "", help: "language tag, such as en-GB or vi") language: str,
+        @cli.Command(default: "", help: "review body text") review: str,
+        @cli.Command(default: "5", help: "star rating from 1 to 5") stars: u64,
+        @cli.Command(default: "draft", help: "initial status: draft, success, failed, error") status: str,
+        @cli.Command(default: "", help: "idempotency key shared with data/pool.db; derived deterministically when omitted") idempotency_key: str,
+        @cli.Command(help: "also claim a country-matched identity and proxy in data/pool.db under idempotency_key") claim: bool,
+        @cli.Command(help: "print as JSON") json: bool,
+        @cli.Command(default: "data/persona.db", help: "persona SQLite database to write") db: str,
+        @cli.Command(default: "data/pool.db", help: "pool SQLite database for --claim") pool_db: str,
+    },
+    @cli.Command(help: "idempotently claim a fingerprint, UAP profile and proxy in data/pool.db by idempotency_key and bind to data/persona.db")
+    PersonaClaim {
+        @cli.Command(positional: true, help: "idempotency key (or existing persona id)") idempotency_key: str,
+        @cli.Command(default: "", help: "ISO country code; defaults to the matching persona's country") country: str,
+        @cli.Command(default: "", help: "browser filter: chrome, safari, firefox, edge") browser: str,
+        @cli.Command(default: "", help: "device filter: desktop, mobile, tablet") device: str,
+        @cli.Command(help: "print as JSON") json: bool,
+        @cli.Command(default: "data/persona.db", help: "persona SQLite database to bind when a matching persona exists") db: str,
+        @cli.Command(default: "data/pool.db", help: "pool SQLite database to claim from") pool_db: str,
+    },
+    @cli.Command(help: "update a persona's status (draft, success, failed, error) in data/persona.db")
+    PersonaStatus {
+        @cli.Command(positional: true, help: "persona id or idempotency_key") key: str,
+        @cli.Command(default: "", help: "new status: draft, success, failed, error") status: str,
+        @cli.Command(default: "", help: "optional status reason or note") note: str,
+        @cli.Command(help: "print as JSON") json: bool,
+        @cli.Command(default: "data/persona.db", help: "persona SQLite database to update") db: str,
     },
     @cli.Command(help: "open one of your own pages as itself and show which tags fire; analytics hits are dropped, not sent")
     Tags {

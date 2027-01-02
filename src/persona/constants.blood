@@ -1,0 +1,10 @@
+/// Defaults and bounds for `data/persona.db` rows.
+namespace traffickit.persona
+
+pub const MIN_STARS: u64 = 1
+pub const MAX_STARS: u64 = 5
+
+pub const STATUS_DRAFT: str = "draft"
+pub const STATUS_SUCCESS: str = "success"
+pub const STATUS_FAILED: str = "failed"
+pub const STATUS_ERROR: str = "error"

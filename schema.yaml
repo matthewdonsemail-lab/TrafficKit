@@ -1,13 +1,27 @@
-# TrafficKit's schema: the one source for tables, MCP tool calls, hooks and actions.
+# TrafficKit's schema: the one source for databases, tables, MCP tool calls, hooks and actions.
 #
 # It follows the shape used across REPOS/CyberGTM (enums, tables, mcp tools), REPOS/CyberKit
-# and REPOS/BreachKit (schema.yml actions with toolsTouched and constraints) and REPOS/log
+# and REPOS/BreachKit (schema.yml actions with tablesTouched and constraints) and REPOS/log
 # (agent hooks with SessionStart / PreToolUse / PostToolUse / Stop).
 #
 # Blood is the only runtime here: the CLI in src/ implements each action; the MCP and hook
 # blocks name the CLI command each tool or hook calls. src/generated/tools.blood holds the
-# TOOL_* constants this file defines. Edit here first, then tools.blood.
+# TOOL_* and ACTION_* constants this file defines. Edit here first, then tools.blood.
 version: 1
+
+databases:
+  pool:
+    path: data/pool.db
+    purpose: "Shared identity and egress pool: browser fingerprints, derived UAP profiles, proxy metadata/cooldowns, and idempotent pool claims."
+    tables: [fingerprints, profiles, proxies, pool_claims, pool_runs]
+  persona:
+    path: data/persona.db
+    purpose: "Personas and 1-5 star reviews with lifecycle status (draft, success, failed, error), linked idempotently to data/pool.db via idempotency_key."
+    tables: [personas]
+  traffickit:
+    path: data/traffickit.db
+    purpose: "Traffic plans, discovered pages, Google referrers, scheduled visits, live browser sessions, cookies, events and crawl runs."
+    tables: [plans, pages, referrers, visits, sessions, cookies, session_events, runs]
 
 enums:
   fingerprint_state: [fresh, stale, retired]
@@ -15,9 +29,12 @@ enums:
   visit_state: [planned, sent, ok, failed, skipped, blocked, http_error, error]
   visit_source: [google, direct]
   run_state: [queued, running, done, failed, blocked]
+  persona_status: [draft, success, failed, error]
+  claim_state: [claimed, released]
 
 tables:
   fingerprints:
+    database: pool
     columns:
       id: {type: text, pk: true}
       browser: {type: text}
@@ -47,6 +64,7 @@ tables:
       state: {type: text, enum: fingerprint_state, default: fresh}
 
   profiles:
+    database: pool
     columns:
       id: {type: text, pk: true}
       fingerprint_id: {type: text, ref: fingerprints.id}
@@ -77,7 +95,62 @@ tables:
       referrer_style: {type: text}
       source: {type: text}
 
+  proxies:
+    database: pool
+    columns:
+      id: {type: text, pk: true}
+      label: {type: text}
+      url_ref: {type: text}
+      country: {type: text, default: "''"}
+      sticky_key: {type: text, default: "''"}
+      state: {type: text, default: active}
+      last_used_at: {type: integer, default: "0"}
+      blocked_until: {type: integer, default: "0"}
+
+  pool_claims:
+    database: pool
+    columns:
+      idempotency_key: {type: text, pk: true}
+      persona_id: {type: text, default: "''"}
+      country: {type: text, default: "''"}
+      fingerprint_id: {type: text, ref: fingerprints.id}
+      profile_id: {type: text, ref: profiles.id}
+      proxy_id: {type: text, default: "''"}
+      state: {type: text, enum: claim_state, default: claimed}
+      claimed_at: {type: integer}
+
+  pool_runs:
+    database: pool
+    columns:
+      id: {type: integer, pk: true, autoincrement: true}
+      kind: {type: text}
+      seed: {type: integer, default: "0"}
+      started_at: {type: integer}
+      ended_at: {type: integer, default: "0"}
+      state: {type: text, enum: run_state, default: queued}
+      note: {type: text, default: "''"}
+
+  personas:
+    database: persona
+    columns:
+      id: {type: text, pk: true}
+      idempotency_key: {type: text, unique: true, ref: pool.pool_claims.idempotency_key}
+      first_name: {type: text}
+      last_name: {type: text}
+      country: {type: text}
+      language: {type: text}
+      review: {type: text}
+      stars: {type: integer, min: 1, max: 5}
+      status: {type: text, enum: persona_status, default: draft}
+      fingerprint_id: {type: text, default: "''"}
+      profile_id: {type: text, default: "''"}
+      proxy_id: {type: text, default: "''"}
+      note: {type: text, default: "''"}
+      created_at: {type: integer}
+      updated_at: {type: integer}
+
   plans:
+    database: traffickit
     columns:
       id: {type: text, pk: true}
       target: {type: text}
@@ -92,6 +165,7 @@ tables:
       state: {type: text, enum: plan_state, default: planned}
 
   pages:
+    database: traffickit
     columns:
       id: {type: integer, pk: true, autoincrement: true}
       plan_id: {type: text, ref: plans.id}
@@ -100,6 +174,7 @@ tables:
       path: {type: text}
 
   referrers:
+    database: traffickit
     columns:
       id: {type: integer, pk: true, autoincrement: true}
       plan_id: {type: text, ref: plans.id}
@@ -111,6 +186,7 @@ tables:
       query_source: {type: text, default: "''"}
 
   visits:
+    database: traffickit
     columns:
       seq: {type: integer, pk: true, autoincrement: true}
       plan_id: {type: text, ref: plans.id}
@@ -124,8 +200,8 @@ tables:
       query: {type: text}
       query_source: {type: text, default: "''"}
       source: {type: text, enum: visit_source, default: google}
-      fingerprint_id: {type: text, ref: fingerprints.id}
-      profile_id: {type: text, ref: profiles.id}
+      fingerprint_id: {type: text, ref: pool.fingerprints.id}
+      profile_id: {type: text, ref: pool.profiles.id}
       country: {type: text}
       state: {type: text, enum: visit_state, default: planned}
       http_status: {type: integer, default: "0"}
@@ -157,12 +233,13 @@ tables:
       ip_geo: {type: text, default: "''"}
 
   sessions:
+    database: traffickit
     columns:
       id: {type: text, pk: true}
       plan_id: {type: text, ref: plans.id}
       visitor: {type: text}
-      fingerprint_id: {type: text, ref: fingerprints.id}
-      profile_id: {type: text, ref: profiles.id}
+      fingerprint_id: {type: text, ref: pool.fingerprints.id}
+      profile_id: {type: text, ref: pool.profiles.id}
       proxy_id: {type: text, default: "''"}
       exit_ip: {type: text, default: "''"}
       country: {type: text, default: "''"}
@@ -174,6 +251,7 @@ tables:
       last_at: {type: integer}
 
   cookies:
+    database: traffickit
     primary_key: [session_id, host, name]
     columns:
       session_id: {type: text, ref: sessions.id}
@@ -183,6 +261,7 @@ tables:
       updated_at: {type: integer}
 
   session_events:
+    database: traffickit
     columns:
       id: {type: integer, pk: true, autoincrement: true}
       session_id: {type: text, ref: sessions.id}
@@ -192,18 +271,8 @@ tables:
       value: {type: text, default: "''"}
       note: {type: text, default: "''"}
 
-  proxies:
-    columns:
-      id: {type: text, pk: true}
-      label: {type: text}
-      url_ref: {type: text}
-      country: {type: text, default: "''"}
-      sticky_key: {type: text, default: "''"}
-      state: {type: text, default: active}
-      last_used_at: {type: integer, default: "0"}
-      blocked_until: {type: integer, default: "0"}
-
   runs:
+    database: traffickit
     columns:
       id: {type: integer, pk: true, autoincrement: true}
       kind: {type: text}
@@ -214,7 +283,12 @@ tables:
       note: {type: text, default: "''"}
 
 indexes:
+  # data/pool.db
   - "CREATE INDEX fingerprints_country ON fingerprints(country, browser)"
+  - "CREATE INDEX pool_claims_persona ON pool_claims(persona_id)"
+  # data/persona.db
+  - "CREATE INDEX personas_country_status ON personas(country, status)"
+  # data/traffickit.db
   - "CREATE INDEX visits_plan ON visits(plan_id, at)"
   - "CREATE INDEX visits_fingerprint ON visits(fingerprint_id)"
   - "CREATE INDEX referrers_plan ON referrers(plan_id)"
@@ -229,16 +303,16 @@ mcp:
   tools:
     fingerprintsSummary:
       required: [country]
-      props: {country: string, browser: string, device: string, json: boolean}
-      command: "traffickit fingerprints --country {country} --browser {browser} --device {device} [--json]"
+      props: {country: string, browser: string, device: string, db: string, json: boolean}
+      command: "traffickit fingerprints --country {country} --browser {browser} --device {device} --db {db} [--json]"
     fingerprintsRefresh:
       required: [seed]
-      props: {seed: integer, count: integer, from: string}
-      command: "traffickit fingerprints --synth --seed {seed} --count {count} --from {from}"
+      props: {seed: integer, count: integer, from: string, db: string}
+      command: "traffickit fingerprints --synth --seed {seed} --count {count} --from {from} --db {db}"
     profileDerive:
       required: [fingerprint_id]
-      props: {fingerprint_id: string, variant: integer}
-      command: "traffickit profile {fingerprint_id} --variant {variant}"
+      props: {fingerprint_id: string, variant: integer, db: string}
+      command: "traffickit profile {fingerprint_id} --variant {variant} --db {db}"
     tlsDigest:
       required: [profile]
       props: {profile: string, host: string}
@@ -249,12 +323,12 @@ mcp:
       command: "traffickit pages {file} --url {url} [--html] [--json]"
     trafficPlan:
       required: [target, sitemap]
-      props: {target: string, sitemap: string, pages: string, prefix: string, queries: string, count: integer, country: string, browser: string, device: string, hours: integer, start: integer, seed: integer, out: string, brief: boolean}
-      command: "traffickit plan {target} --sitemap {sitemap} --pages {pages} --prefix {prefix} --queries {queries} --count {count} --country {country} --browser {browser} --device {device} --hours {hours} --start {start} --seed {seed} --out {out} [--brief]"
+      props: {target: string, sitemap: string, pages: string, prefix: string, queries: string, count: integer, country: string, browser: string, device: string, hours: integer, start: integer, seed: integer, out: string, db: string, pool_db: string, brief: boolean}
+      command: "traffickit plan {target} --sitemap {sitemap} --pages {pages} --prefix {prefix} --queries {queries} --count {count} --country {country} --browser {browser} --device {device} --hours {hours} --start {start} --seed {seed} --out {out} --db {db} --pool-db {pool_db} [--brief]"
     trafficCrawl:
       required: [plan]
-      props: {plan: string, proxy_url: string, proxy_file: string, limit: integer, profiles: integer, per_hours: integer, db: string}
-      command: "traffickit crawl {plan} --proxy-url {proxy_url} --proxy-file {proxy_file} --limit {limit} --profiles {profiles} --per-hours {per_hours} --db {db}"
+      props: {plan: string, proxy_url: string, proxy_file: string, limit: integer, profiles: integer, per_hours: integer, db: string, pool_db: string}
+      command: "traffickit crawl {plan} --proxy-url {proxy_url} --proxy-file {proxy_file} --limit {limit} --profiles {profiles} --per-hours {per_hours} --db {db} --pool-db {pool_db}"
     proxiesList:
       required: []
       props: {db: string}
@@ -263,6 +337,22 @@ mcp:
       required: [file]
       props: {file: string, db: string}
       command: "traffickit proxies {file} --db {db}"
+    personasList:
+      required: []
+      props: {country: string, language: string, status: string, db: string, json: boolean}
+      command: "traffickit personas --country {country} --language {language} --status {status} --db {db} [--json]"
+    personaAdd:
+      required: [first_name, last_name, country, language, review, stars]
+      props: {first_name: string, last_name: string, country: string, language: string, review: string, stars: integer, status: string, idempotency_key: string, db: string, pool_db: string, claim: boolean, json: boolean}
+      command: "traffickit persona-add --first-name {first_name} --last-name {last_name} --country {country} --language {language} --review {review} --stars {stars} --status {status} --idempotency-key {idempotency_key} --db {db} --pool-db {pool_db} [--claim] [--json]"
+    personaClaim:
+      required: [idempotency_key]
+      props: {idempotency_key: string, country: string, browser: string, device: string, db: string, pool_db: string, json: boolean}
+      command: "traffickit persona-claim {idempotency_key} --country {country} --browser {browser} --device {device} --db {db} --pool-db {pool_db} [--json]"
+    personaStatus:
+      required: [key, status]
+      props: {key: string, status: string, note: string, db: string, json: boolean}
+      command: "traffickit persona-status {key} --status {status} --note {note} --db {db} [--json]"
     tagsCheck:
       required: [url]
       props: {url: string, json: boolean}
@@ -287,7 +377,7 @@ hooks:
         type: command
         command: "./traffickit.exe fingerprints --json"
         timeout: 30
-        purpose: "report the store size and country counts after a refresh"
+        purpose: "report the pool.db store size and country counts after a refresh"
     Stop:
       - type: command
         command: "./traffickit.exe version"
@@ -298,18 +388,18 @@ hooks:
 # to do, its entry, its run line, what it writes and the constraints that keep it bounded.
 actions:
   - name: refreshFingerprints
-    meantToDo: "synthesize a fresh fingerprint store from the curl_cffi templates (and optionally merge an upstream store) so fingerprints vary by country, browser and device"
+    meantToDo: "synthesize a fresh fingerprint store from the curl_cffi templates (and optionally merge an upstream store) into data/pool.db so fingerprints vary by country, browser and device"
     entry: src/app/main.blood -> do_fingerprints
     run: "traffickit fingerprints --synth --seed {seed} --count {count}"
-    writes: data/traffickit.db (SQLite tables fingerprints, runs)
-    tablesTouched: [fingerprints, runs]
+    writes: data/pool.db (SQLite tables fingerprints, pool_runs)
+    tablesTouched: [fingerprints, pool_runs]
     constraints:
       deterministicSeeds: true
       onlyVendoredTemplates: true
-      note: "runs in .github/workflows/fingerprints.yml on a schedule; the seed is the run number, so each run produces a different set"
+      note: "runs in .github/workflows/fingerprints.yml on a schedule; the seed is the run number, so each run produces a different set in data/pool.db"
 
   - name: scopeFingerprints
-    meantToDo: "filter and count the store by country, browser and device before any plan uses them"
+    meantToDo: "filter and count data/pool.db by country, browser and device before any plan or persona claim uses them"
     entry: src/app/main.blood -> do_fingerprints
     run: "traffickit fingerprints --country {country} --browser {browser} --device {device}"
     tablesTouched: [fingerprints]
@@ -328,10 +418,10 @@ actions:
       neverCallsNetwork: true
 
   - name: planTraffic
-    meantToDo: "build a seeded crawl plan: pages in random order, one UAP profile per visit, country-matched Google referrer and landing markers, and visit times spread over hours by keyed BLAKE3 pacing"
+    meantToDo: "build a seeded crawl plan from data/pool.db: pages in random order, one UAP profile per visit saved in data/pool.db, country-matched Google referrer and landing markers, and visit times spread over hours by keyed BLAKE3 pacing"
     entry: src/app/main.blood -> do_plan, src/traffic/traffic.blood
     run: "traffickit plan {target} --sitemap {file} --count {count} --country {country} --hours {hours} --seed {seed} --out {out}"
-    writes: data/traffickit.db (SQLite tables plans, pages, referrers, visits, profiles, runs); --out FILE is an optional JSON export
+    writes: "data/traffickit.db (SQLite tables plans, pages, referrers, visits, runs) and data/pool.db (SQLite table profiles); --out FILE is an optional JSON export"
     tablesTouched: [plans, pages, referrers, visits, profiles, runs]
     constraints:
       deterministicForSeed: true
@@ -340,10 +430,10 @@ actions:
       note: "the plan is data; nothing is sent by this action"
 
   - name: crawlPlan
-    meantToDo: "open the visits of a saved plan in blood-browser with the planned profile and page JavaScript running, optionally through a country-matched sticky proxy pool taken from the stored proxies table when no --proxy-url or --proxy-file is given"
+    meantToDo: "open the visits of a saved plan in blood-browser with the planned profile from data/pool.db and page JavaScript running, optionally through a country-matched sticky proxy pool taken from data/pool.db when no --proxy-url or --proxy-file is given"
     entry: src/app/main.blood -> do_crawl, src/proxy/proxy.blood, src/browser/browser.blood
     run: "traffickit crawl {plan} --proxy-url {proxy_url} --proxy-file {proxy_file} --limit {limit} --profiles {profiles} --per-hours {per_hours}"
-    writes: data/traffickit.db (SQLite tables proxies, sessions, cookies, session_events, visits, runs)
+    writes: "data/traffickit.db (SQLite tables sessions, cookies, session_events, visits, runs) and data/pool.db (SQLite table proxies)"
     tablesTouched: [proxies, sessions, cookies, session_events, visits, runs]
     constraints:
       alwaysLive: true
@@ -359,10 +449,10 @@ actions:
       noSilentDirectFallbackWhenProxied: true
       proxyCredentialsNeverStored: true
       proxyCooldownOnBlockOrError: true
-      note: "visits need blood-browser ($BLOOD_BROWSER, ~/.blood-browser, or PATH); page scripts and their resource/analytics requests run as the page asks. --proxy-url or --proxy-file (label|url|country|sticky_key, env:NAME references) sends the whole session through one proxy; proxy credentials stay in memory or environment and are never stored or printed. Without either flag crawl pulls the pool stored in the proxies table (env:NAME references only, health state included) so sessions keep their sticky proxy across runs; `traffickit proxies FILE` stores a pool without sending traffic. The custom TLS ClientHello builder is still not wired into a socket layer, see DOCS/curl_cffi/PORT_NOTES.md"
+      note: "visits need blood-browser ($BLOOD_BROWSER, ~/.blood-browser, or PATH); page scripts and their resource/analytics requests run as the page asks. --proxy-url or --proxy-file (label|url|country|sticky_key, env:NAME references) sends the whole session through one proxy; proxy credentials stay in memory or environment and are never stored or printed. Without either flag crawl pulls the pool stored in data/pool.db's proxies table (env:NAME references only, health state included) so sessions keep their sticky proxy across runs; `traffickit proxies FILE` stores a pool without sending traffic. The custom TLS ClientHello builder is still not wired into a socket layer, see DOCS/curl_cffi/PORT_NOTES.md"
 
   - name: listProxies
-    meantToDo: "list stored proxy labels, country metadata, route references and cooldown state without printing URLs or credentials"
+    meantToDo: "list stored proxy labels, country metadata, route references and cooldown state from data/pool.db without printing URLs or credentials"
     entry: src/app/main.blood -> do_proxies
     run: "traffickit proxies --db {db}"
     tablesTouched: [proxies]
@@ -371,16 +461,59 @@ actions:
       neverPrintsSecrets: true
 
   - name: storeProxies
-    meantToDo: "store a proxy pool file (label|url|country|sticky_key lines) in the proxies table for later crawls, without sending traffic; a proxy already stored keeps its health state"
+    meantToDo: "store a proxy pool file (label|url|country|sticky_key lines) in data/pool.db's proxies table for later crawls and persona claims, without sending traffic; a proxy already stored keeps its health state"
     entry: src/app/main.blood -> do_proxies, src/proxy/proxy.blood
     run: "traffickit proxies {file} --db {db}"
-    writes: data/traffickit.db (SQLite table proxies)
+    writes: data/pool.db (SQLite table proxies)
     tablesTouched: [proxies]
     constraints:
       neverCallsNetwork: true
       proxyCredentialsNeverStored: true
       neverPrintsSecrets: true
       note: "an env:NAME entry is stored as that reference and NAME has to be set when storing; a raw URL is stored only as runtime:LABEL, which a later crawl cannot use"
+
+  - name: listPersonas
+    meantToDo: "list personas and their 1-5 star reviews, status and bound pool claims from data/persona.db, filtered optionally by country, language or status"
+    entry: src/app/main.blood -> do_personas
+    run: "traffickit personas --country {country} --language {language} --status {status}"
+    tablesTouched: [personas]
+    constraints:
+      readOnly: true
+      neverPrintsSecrets: true
+
+  - name: addPersona
+    meantToDo: "idempotently store a persona (first_name, last_name, country, language, review, stars 1-5, status) in data/persona.db keyed by idempotency_key, optionally claiming its pool identity from data/pool.db in the same step"
+    entry: src/app/main.blood -> do_persona_add, src/persona/persona.blood
+    run: "traffickit persona-add --first-name {first_name} --last-name {last_name} --country {country} --language {language} --review {review} --stars {stars} --status {status} --idempotency-key {idempotency_key} [--claim]"
+    writes: "data/persona.db (SQLite table personas), and data/pool.db (SQLite tables pool_claims, profiles, fingerprints) when --claim is set"
+    tablesTouched: [personas, pool_claims, profiles, fingerprints]
+    constraints:
+      idempotentByKey: true
+      starsBounded1To5: true
+      validPersonaStatus: true
+      neverCallsNetwork: true
+
+  - name: claimPoolIdentity
+    meantToDo: "idempotently claim a country-matched fingerprint, derived UAP profile and optional proxy from data/pool.db under idempotency_key, and bind those references onto the matching persona in data/persona.db when present"
+    entry: src/app/main.blood -> do_persona_claim, src/store/store.blood -> claim_pool_identity
+    run: "traffickit persona-claim {idempotency_key} --country {country} --browser {browser} --device {device}"
+    writes: "data/pool.db (SQLite tables pool_claims, profiles, fingerprints) and data/persona.db (SQLite table personas)"
+    tablesTouched: [pool_claims, profiles, fingerprints, proxies, personas]
+    constraints:
+      idempotentByKey: true
+      deterministicForKey: true
+      neverCallsNetwork: true
+      proxyCredentialsNeverStored: true
+
+  - name: setPersonaStatus
+    meantToDo: "move a persona in data/persona.db (by id or idempotency_key) to draft, success, failed or error with an optional note"
+    entry: src/app/main.blood -> do_persona_status
+    run: "traffickit persona-status {key} --status {status} --note {note}"
+    writes: data/persona.db (SQLite table personas)
+    tablesTouched: [personas]
+    constraints:
+      validPersonaStatus: true
+      neverCallsNetwork: true
 
   - name: checkTags
     meantToDo: "open one of your own pages in blood-browser as itself and show which tags fire"

@@ -1,0 +1,55 @@
+/// Persona records (`data/persona.db`), idempotent pool claims (`data/pool.db`) and validation errors.
+namespace traffickit.persona
+
+@derive(std.Json)
+pub struct Persona {
+    pub id: str = "",
+    pub idempotency_key: str = "",
+    pub first_name: str = "",
+    pub last_name: str = "",
+    pub country: str = "",
+    pub language: str = "",
+    pub review: str = "",
+    pub stars: u64 = 5,
+    pub status: str = "draft",
+    pub fingerprint_id: str = "",
+    pub profile_id: str = "",
+    pub proxy_id: str = "",
+    pub note: str = "",
+    pub created_at: i64 = 0,
+    pub updated_at: i64 = 0,
+}
+
+@derive(std.Json)
+pub struct PoolClaim {
+    pub idempotency_key: str = "",
+    pub persona_id: str = "",
+    pub country: str = "",
+    pub fingerprint_id: str = "",
+    pub profile_id: str = "",
+    pub proxy_id: str = "",
+    pub state: str = "claimed",
+    pub claimed_at: i64 = 0,
+}
+
+@derive(std.Json)
+pub struct PersonaScope {
+    pub country: str = "",
+    pub language: str = "",
+    pub status: str = "",
+}
+
+@derive(std.Json)
+pub struct ClaimOutcome {
+    pub claim: PoolClaim = PoolClaim {},
+    pub persona: Option<Persona> = .None,
+}
+
+pub enum Error {
+    EmptyField { field: str }
+    InvalidStars { stars: u64 }
+    InvalidStatus { status: str }
+    NotFound { key: str }
+    NoCompatibleFingerprint { country: str }
+    NoCompatibleProxy { country: str }
+}
