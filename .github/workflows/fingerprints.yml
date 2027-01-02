@@ -1,4 +1,4 @@
-# Refreshes the TrafficKit SQLite fingerprint store (data/traffickit.db) and commits it to main.
+# Refreshes the TrafficKit SQLite identity pool (data/pool.db) and commits it to main.
 #
 # GitHub Actions cannot run a schedule faster than every 5 minutes, and scheduled runs are
 # often delayed. If a faster upstream store is found later, set the repository variable
@@ -39,30 +39,30 @@ jobs:
       - name: Build traffickit (Blood only)
         run: blood build -o traffickit
 
-      - name: Synthesize fresh fingerprints
+      - name: Synthesize fresh fingerprints into data/pool.db
         env:
           SEED_INPUT: ${{ inputs.seed }}
         run: |
           SEED="${SEED_INPUT:-${{ github.run_number }}}"
-          ./traffickit fingerprints --synth --seed "$SEED" --count 24
+          ./traffickit fingerprints --synth --seed "$SEED" --count 24 --db data/pool.db
 
       - name: Merge upstream store when configured
         env:
           SOURCE_URL: ${{ vars.FINGERPRINT_SOURCE_URL }}
         run: |
           if [ -n "$SOURCE_URL" ]; then
-            ./traffickit fingerprints --from "$SOURCE_URL"
+            ./traffickit fingerprints --from "$SOURCE_URL" --db data/pool.db
           else
             echo "No FINGERPRINT_SOURCE_URL variable set; using the synthesized store only."
           fi
 
-      - name: Scrub plan and session data from the store
+      - name: Scrub runtime claims and proxies before committing fingerprint pool
         run: |
           python3 - <<'PY'
           import sqlite3
-          con = sqlite3.connect('data/traffickit.db')
+          con = sqlite3.connect('data/pool.db')
           cur = con.cursor()
-          for table in ('session_events','visits','pages','referrers','sessions','plans','runs'):
+          for table in ('pool_claims','proxies','profiles','pool_runs'):
               try:
                   cur.execute(f'DELETE FROM {table}')
               except Exception:
@@ -73,15 +73,15 @@ jobs:
           con.close()
           PY
 
-      - name: Commit the store
+      - name: Commit the pool store
         run: |
           git config user.name "traffickit-bot"
           git config user.email "traffickit-bot@users.noreply.github.com"
-          rm -f data/traffickit.db-wal data/traffickit.db-shm
-          git add -f data/traffickit.db
+          rm -f data/pool.db-wal data/pool.db-shm
+          git add -f data/pool.db
           if git diff --cached --quiet; then
-            echo "No change to data/traffickit.db"
+            echo "No change to data/pool.db"
           else
-            git commit -m "chore(fingerprints): refresh sqlite store [skip ci]"
+            git commit -m "chore(fingerprints): refresh sqlite pool store [skip ci]"
             git push
           fi

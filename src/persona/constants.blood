@@ -1,0 +1,18 @@
+/// Defaults and bounds for `data/persona.db` rows and filler synthesis.
+namespace traffickit.persona
+
+pub const MIN_STARS: u64 = 1
+pub const MAX_STARS: u64 = 5
+
+pub const SYNTH_DEFAULT_COUNT: u64 = 10
+pub const SYNTH_MIN_STARS: u64 = 4
+pub const SYNTH_MAX_STARS: u64 = 5
+
+pub const ORIGIN_WESTERN_EU: str = "western_eu"
+pub const ORIGIN_AMERICAN: str = "american"
+pub const ORIGIN_GENERIC: str = "generic"
+
+pub const STATUS_DRAFT: str = "draft"
+pub const STATUS_SUCCESS: str = "success"
+pub const STATUS_FAILED: str = "failed"
+pub const STATUS_ERROR: str = "error"

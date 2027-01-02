@@ -1,7 +1,7 @@
 /// Store paths and defaults for the fingerprint area.
 namespace traffickit.fingerprint
 
-/// The fingerprint store lives in SQLite at `traffickit.store.DB_PATH` (`data/traffickit.db`).
+/// The fingerprint store lives in SQLite at `traffickit.store.POOL_DB_PATH` (`data/pool.db`).
 /// Upstream stores to merge, one `{ "url": "...", "format": "traffickit" }` per entry.
 pub const SOURCES_PATH: str = "data/sources.json"
 pub const STORE_VERSION: u64 = 1

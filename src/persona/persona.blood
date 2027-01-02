@@ -1,0 +1,124 @@
+/// Validation and deterministic keyed-BLAKE3 identity helpers for `data/persona.db` and
+/// idempotent claims against `data/pool.db`.
+namespace traffickit.persona
+
+/// True when `stars` is within `1..=5`.
+pub fn valid_stars(stars: u64) -> bool {
+    stars >= traffickit.persona.MIN_STARS && stars <= traffickit.persona.MAX_STARS
+}
+
+/// True when `status` is one of `draft`, `success`, `failed` or `error`.
+pub fn valid_status(status: str) -> bool {
+    let s = status.trim()
+    s == traffickit.persona.STATUS_DRAFT
+        || s == traffickit.persona.STATUS_SUCCESS
+        || s == traffickit.persona.STATUS_FAILED
+        || s == traffickit.persona.STATUS_ERROR
+}
+
+/// Deterministic idempotency key derived from the persona's review fields when no explicit
+/// key is given by the caller.
+pub fn derive_idempotency_key(first_name: str, last_name: str, country: str, language: str, review: str, stars: u64) -> str {
+    let material = "${first_name.trim()}|${last_name.trim()}|${std.text.ascii_upper_str(country.trim().clone())}|${language.trim()}|${stars}|${review.trim()}"
+    let digest = std.hash.blake3_derive_key("traffickit.persona.idempotency", std.bytes.of_str(material))
+    let hex = std.enc.hex_str(digest)
+    "idem-${hex[0..24]}"
+}
+
+/// Deterministic persona primary key derived from its unique `idempotency_key`.
+pub fn derive_id(idempotency_key: str) -> str {
+    let digest = std.hash.blake3_derive_key("traffickit.persona.id", std.bytes.of_str(idempotency_key.trim().clone()))
+    let hex = std.enc.hex_str(digest)
+    "persona-${hex[0..16]}"
+}
+
+/// Deterministic `u64` seed derived from `idempotency_key` for fingerprint and UAP selection.
+pub fn key_seed(idempotency_key: str) -> u64 {
+    let digest = std.hash.blake3_derive_key("traffickit.pool.claim", std.bytes.of_str(idempotency_key.trim().clone()))
+    std.bytes.load_u64_le(digest, 0)
+}
+
+/// Validate and normalize a persona record before storing it in `data/persona.db`.
+pub fn build(first_name: str, last_name: str, country: str, language: str, review: str,
+             stars: u64, status: str, idempotency_key: str, now: i64) -> Persona fails { Error } {
+    let fn_clean = first_name.trim().clone()
+    if fn_clean.is_empty() { fail Error.EmptyField { field: "first_name" } }
+    let ln_clean = last_name.trim().clone()
+    if ln_clean.is_empty() { fail Error.EmptyField { field: "last_name" } }
+    let cc_clean = std.text.ascii_upper_str(country.trim().clone())
+    if cc_clean.is_empty() { fail Error.EmptyField { field: "country" } }
+    let lang_clean = language.trim().clone()
+    if lang_clean.is_empty() { fail Error.EmptyField { field: "language" } }
+    let rev_clean = review.trim().clone()
+    if rev_clean.is_empty() { fail Error.EmptyField { field: "review" } }
+    if !valid_stars(stars) { fail Error.InvalidStars { stars } }
+    let st_raw = status.trim().clone()
+    let st_clean = if st_raw.is_empty() { traffickit.persona.STATUS_DRAFT.clone() } else { std.text.ascii_lower_str(st_raw) }
+    if !valid_status(st_clean.clone()) { fail Error.InvalidStatus { status: st_clean } }
+    let key_raw = idempotency_key.trim().clone()
+    let key = if key_raw.is_empty() {
+        derive_idempotency_key(fn_clean.clone(), ln_clean.clone(), cc_clean.clone(), lang_clean.clone(), rev_clean.clone(), stars)
+    } else {
+        key_raw
+    }
+    Persona {
+        id: derive_id(key.clone()),
+        idempotency_key: key,
+        first_name: fn_clean,
+        last_name: ln_clean,
+        country: cc_clean,
+        language: lang_clean,
+        review: rev_clean,
+        stars: stars,
+        status: st_clean,
+        fingerprint_id: "",
+        profile_id: "",
+        proxy_id: "",
+        note: "",
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+/// Plain error description for CLI output.
+pub fn explain_error(err: Error) -> str {
+    match err {
+        .EmptyField { field } => "persona ${field} cannot be empty",
+        .InvalidStars { stars } => "stars must be between 1 and 5 (got ${stars})",
+        .InvalidStatus { status } => "invalid persona status '${status}'; expected draft, success, failed or error",
+        .NotFound { key } => "no persona found with id or idempotency key '${key}'",
+        .NoCompatibleFingerprint { country } => "no fingerprint in pool.db matches country '${country}'",
+        .NoCompatibleProxy { country } => "pool.db has proxies configured, but none is available for country '${country}'",
+    }
+}
+
+test "persona validation enforces stars 1..=5, statuses and deterministic idempotency keys" {
+    let p1 = traffickit.persona.build("Linh", "Nguyen", "vn", "vi", "Fast setup and clear docs.", 5, "", "", 1000)?
+    let p2 = traffickit.persona.build("Linh", "Nguyen", "VN", "vi", "Fast setup and clear docs.", 5, "draft", "", 2000)?
+    assert p1.country == "VN"
+    assert p1.status == "draft"
+    assert p1.idempotency_key == p2.idempotency_key
+    assert p1.id == p2.id
+    let custom = traffickit.persona.build("Oliver", "Smith", "gb", "en-GB", "Works well.", 4, "success", "review-gb-01", 1000)?
+    assert custom.idempotency_key == "review-gb-01"
+    assert custom.status == "success"
+    for s in ["draft", "success", "failed", "error"] {
+        assert traffickit.persona.valid_status(s)
+    }
+    assert !traffickit.persona.valid_status("pending")
+    let low: u64 = try { traffickit.persona.build("A", "B", "US", "en", "No", 0, "draft", "k0", 1)?; 0 } catch {
+        traffickit.persona.Error.InvalidStars { .. } => 1,
+        _ => 2,
+    }
+    assert low == 1
+    let high: u64 = try { traffickit.persona.build("A", "B", "US", "en", "No", 6, "draft", "k6", 1)?; 0 } catch {
+        traffickit.persona.Error.InvalidStars { .. } => 1,
+        _ => 2,
+    }
+    assert high == 1
+    let bad_st: u64 = try { traffickit.persona.build("A", "B", "US", "en", "No", 3, "queued", "kq", 1)?; 0 } catch {
+        traffickit.persona.Error.InvalidStatus { .. } => 1,
+        _ => 2,
+    }
+    assert bad_st == 1
+}

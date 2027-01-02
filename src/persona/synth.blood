@@ -1,0 +1,314 @@
+/// Deterministic filler persona synthesis for `data/persona.db`: Western European, American,
+/// and generic random name pools, country-matched review languages, and 4–5 star ratings.
+///
+/// Formal model: `src/persona/PersonaSynth.model/PersonaSynth.lean`.
+namespace traffickit.persona
+
+priv struct LocalePack {
+    country: str,
+    language: str,
+    first_names: Vec<str>,
+    last_names: Vec<str>,
+    reviews: Vec<str>,
+}
+
+priv fn strs(xs: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+priv fn western_eu_packs() -> Vec<LocalePack> {
+    let out: Vec<LocalePack> = []
+    out.push(LocalePack {
+        country: "GB",
+        language: "en-GB",
+        first_names: strs(["Oliver", "Amelia", "Harry", "Isla", "Arthur", "Freya", "George", "Charlotte"]),
+        last_names: strs(["Clarke", "Davies", "Bennett", "Wright", "Evans", "Hughes", "Taylor", "shaw"]),
+        reviews: strs([
+            "Straightforward setup and clear documentation throughout.",
+            "Quick to get running and steady over a full week of daily use.",
+            "Clean interface, sensible defaults, and responsive support when we had a question.",
+            "Saved our team several hours on repeatable checks without extra fuss.",
+        ]),
+    })
+    out.push(LocalePack {
+        country: "DE",
+        language: "de",
+        first_names: strs(["Lukas", "Hannah", "Leon", "Mia", "Jonas", "Emilia", "Felix", "Lina"]),
+        last_names: strs(["Mueller", "Schmidt", "Weber", "Becker", "Hoffmann", "Wagner", "Fischer", "Richter"]),
+        reviews: strs([
+            "Schnelle Einrichtung und sehr uebersichtliche Ergebnisse im Alltag.",
+            "Zuverlaessige Ablaeufe und klare Dokumentation ohne unnoetige Komplexitaet.",
+            "Funktioniert stabil und spart uns jede Woche spuerbar Zeit.",
+            "Gute Standardwerte und saubere Auswertung bereits beim ersten Lauf.",
+        ]),
+    })
+    out.push(LocalePack {
+        country: "FR",
+        language: "fr",
+        first_names: strs(["Lucas", "Camille", "Hugo", "Lea", "Gabriel", "Chloe", "Louis", "Manon"]),
+        last_names: strs(["Martin", "Bernard", "Dubois", "Moreau", "Laurent", "Lefebvre", "Simon", "Michel"]),
+        reviews: strs([
+            "Mise en place rapide et documentation claire des la premiere utilisation.",
+            "Outil fiable au quotidien avec des resultats faciles a verifier.",
+            "Interface propre et reglages bien penses pour notre equipe.",
+            "Gain de temps notable sur nos verifications regulieres.",
+        ]),
+    })
+    out.push(LocalePack {
+        country: "ES",
+        language: "es",
+        first_names: strs(["Mateo", "Lucia", "Alejandro", "Sofia", "Pablo", "Martina", "Daniel", "Valeria"]),
+        last_names: strs(["Garcia", "Fernandez", "Gonzalez", "Lopez", "Martinez", "Sanchez", "Perez", "Gomez"]),
+        reviews: strs([
+            "Configuracion sencilla y resultados claros desde el primer dia.",
+            "Funciona de forma estable y nos ahorra bastante tiempo cada semana.",
+            "Documentacion directa y flujo de trabajo muy limpio.",
+            "Buen rendimiento y opciones bien organizadas para el uso diario.",
+        ]),
+    })
+    out.push(LocalePack {
+        country: "IT",
+        language: "it",
+        first_names: strs(["Leonardo", "Giulia", "Lorenzo", "Aurora", "Matteo", "Alice", "Tommaso", "Sofia"]),
+        last_names: strs(["Rossi", "Russo", "Ferrari", "Esposito", "Bianchi", "Romano", "Colombo", "Ricci"]),
+        reviews: strs([
+            "Configurazione rapida e risultati chiari fin dal primo utilizzo.",
+            "Strumento stabile che semplifica il lavoro quotidiano del nostro team.",
+            "Documentazione precisa e impostazioni predefinite molto curate.",
+            "Ottima affidabilita durante tutte le sessioni di verifica.",
+        ]),
+    })
+    out.push(LocalePack {
+        country: "NL",
+        language: "nl",
+        first_names: strs(["Daan", "Emma", "Sem", "Tess", "Bram", "Sophie", "Milan", "Julia"]),
+        last_names: strs(["De Jong", "Jansen", "De Vries", "Van Dijk", "Bakker", "Visser", "Smit", "Meijer"]),
+        reviews: strs([
+            "Snelle installatie en duidelijke uitleg bij elke stap.",
+            "Werkt stabiel en bespaart ons team wekelijks veel tijd.",
+            "Overzichtelijke resultaten en prettige standaardinstellingen.",
+            "Betrouwbare werking zonder onnodige omwegen.",
+        ]),
+    })
+    out.push(LocalePack {
+        country: "SE",
+        language: "sv",
+        first_names: strs(["William", "Astrid", "Liam", "Elsa", "Oscar", "Maja", "Lucas", "Alma"]),
+        last_names: strs(["Andersson", "Johansson", "Karlsson", "Nilsson", "Eriksson", "Lindberg", "Larsson", "Olsson"]),
+        reviews: strs([
+            "Snabb installation och tydlig dokumentation fran start.",
+            "Stabilt verktyg som gor vara dagliga kontroller betydligt enklare.",
+            "Bra standardval och klara besked i varje korning.",
+            "Fungerar palitligt och sparar tid for hela teamet.",
+        ]),
+    })
+    out
+}
+
+priv fn american_packs() -> Vec<LocalePack> {
+    let out: Vec<LocalePack> = []
+    out.push(LocalePack {
+        country: "US",
+        language: "en-US",
+        first_names: strs(["Ethan", "Madison", "Mason", "Harper", "Logan", "Evelyn", "Caleb", "Brooklyn", "Wyatt", "Savannah"]),
+        last_names: strs(["Miller", "Anderson", "Carter", "Brooks", "Reed", "Morgan", "Hayes", "Foster", "Cooper", "Parker"]),
+        reviews: strs([
+            "Easy setup out of the gate and dependable results across every run.",
+            "Clean workflow with sensible defaults that saved us hours this week.",
+            "Solid performance and clear output without extra configuration.",
+            "Worked right away for our daily checks and stayed consistent under load.",
+        ]),
+    })
+    out
+}
+
+priv fn generic_packs() -> Vec<LocalePack> {
+    let out: Vec<LocalePack> = []
+    out.push(LocalePack {
+        country: "CA",
+        language: "en-CA",
+        first_names: strs(["Noah", "Chloe", "Liam", "Maya", "Owen", "Nora"]),
+        last_names: strs(["Campbell", "Stewart", "Patel", "Chen", "Morrison", "Roy"]),
+        reviews: strs([
+            "Reliable day-to-day performance and clear reporting on every check.",
+            "Simple to configure and steady across repeated runs.",
+        ]),
+    })
+    out.push(LocalePack {
+        country: "AU",
+        language: "en-AU",
+        first_names: strs(["Jack", "Zoe", "Leo", "Ruby", "Henry", "Sienna"]),
+        last_names: strs(["Kelly", "Nguyen", "walsh", "Turner", "Collins", "Reid"]),
+        reviews: strs([
+            "Smooth setup and clear output from the very first run.",
+            "Consistent results and straightforward controls for regular checks.",
+        ]),
+    })
+    out.push(LocalePack {
+        country: "VN",
+        language: "vi",
+        first_names: strs(["Minh", "Linh", "Anh", "Thao", "Khoa", "Trang"]),
+        last_names: strs(["Nguyen", "Tran", "Le", "Pham", "Hoang", "Vo"]),
+        reviews: strs([
+            "Cai dat nhanh, tai lieu ro rang va chay on dinh hang ngay.",
+            "Giao dien gon gang, tiet kiem nhieu thoi gian kiem tra cho nhom.",
+        ]),
+    })
+    out.push(LocalePack {
+        country: "BR",
+        language: "pt-BR",
+        first_names: strs(["Miguel", "Helena", "Arthur", "Alice", "Heitor", "Laura"]),
+        last_names: strs(["Silva", "Santos", "Oliveira", "Souza", "Costa", "Ferreira"]),
+        reviews: strs([
+            "Configuracao rapida e resultados claros desde o primeiro uso.",
+            "Ferramenta estavel que facilitou nossa rotina semanal.",
+        ]),
+    })
+    out.push(LocalePack {
+        country: "JP",
+        language: "ja",
+        first_names: strs(["Haruto", "Yui", "Ren", "Hina", "Sota", "Aoi"]),
+        last_names: strs(["Sato", "Suzuki", "Takahashi", "Tanaka", "Watanabe", "Ito"]),
+        reviews: strs([
+            "セットアップが簡単で、毎日の確認作業が安定して進みます。",
+            "ドキュメントが分かりやすく、結果の確認もスムーズです。",
+        ]),
+    })
+    out
+}
+
+/// Canonical review language tag expected for a synthesized persona country.
+pub fn expected_language(country: str) -> str {
+    match std.text.ascii_upper_str(country.trim().clone()) {
+        "US" => "en-US",
+        "GB" => "en-GB",
+        "DE" => "de",
+        "FR" => "fr",
+        "ES" => "es",
+        "IT" => "it",
+        "NL" => "nl",
+        "SE" => "sv",
+        "CA" => "en-CA",
+        "AU" => "en-AU",
+        "VN" => "vi",
+        "BR" => "pt-BR",
+        "JP" => "ja",
+        _ => "en",
+    }
+}
+
+/// Origin pool chosen for slot `index` under `seed`.
+/// Every batch of three or more synthesized personas covers Western European, American, and generic random name origins
+pub fn origin_for_slot(seed: u64, index: u64) -> str {
+    match (index + (seed % 3)) % 3 {
+        0 => traffickit.persona.ORIGIN_WESTERN_EU.clone(),
+        1 => traffickit.persona.ORIGIN_AMERICAN.clone(),
+        _ => traffickit.persona.ORIGIN_GENERIC.clone(),
+    }
+}
+
+/// Star rating chosen for slot `index` under `seed` (`4` or `5`).
+/// Every synthesized persona has 4 or 5 stars, draft status, and a review in its country language
+pub fn stars_for_slot(seed: u64, index: u64) -> u64 {
+    // TRUSTED: traffickit.rng.u64_at derives a deterministic u64 from keyed BLAKE3 over (seed, salt, index).
+    let bit = traffickit.rng.u64_at(seed, "persona.synth.stars", index) % 2
+    traffickit.persona.SYNTH_MIN_STARS + bit
+}
+
+/// Deterministic idempotency key for synthesized slot `(seed, index)`.
+/// Distinct slots under one seed never share an idempotency key and replaying the same seed yields identical keys
+pub fn synth_key(seed: u64, index: u64) -> str {
+    "synth-persona-${seed}-${index}"
+}
+
+priv fn capitalize(word: str) -> str {
+    if word.is_empty() { return word.clone() }
+    let first = std.text.ascii_upper_str(word[0..1].clone())
+    if word.len() == 1 { first } else { "${first}${word[1..word.len()]}" }
+}
+
+/// Synthesize `count` deterministic filler personas (default 10) for `seed` at timestamp `now`.
+///
+/// Contract:
+/// - Every synthesized persona has 4 or 5 stars, draft status, and a review in its country language
+/// - Every batch of three or more synthesized personas covers Western European, American, and generic random name origins
+/// - Distinct slots under one seed never share an idempotency key and replaying the same seed yields identical keys
+pub fn synth_personas(seed: u64, count: u64, now: i64) -> Vec<Persona> {
+    let weu = western_eu_packs()
+    let usa = american_packs()
+    let gen = generic_packs()
+    let out: Vec<Persona> = []
+    for i in 0..count {
+        let origin = origin_for_slot(seed, i)
+        let packs = if origin == traffickit.persona.ORIGIN_WESTERN_EU {
+            weu.clone()
+        } else if origin == traffickit.persona.ORIGIN_AMERICAN {
+            usa.clone()
+        } else {
+            gen.clone()
+        }
+        // TRUSTED: traffickit.rng.index returns a deterministic index in 0..len when len > 0.
+        let pack_i = traffickit.rng.index(seed, "persona.synth.pack:${origin}", i, packs.len())
+        let pack = packs[pack_i].clone()
+        let fn_i = traffickit.rng.index(seed, "persona.synth.first:${origin}", i, pack.first_names.len())
+        let ln_i = traffickit.rng.index(seed, "persona.synth.last:${origin}", i, pack.last_names.len())
+        let rv_i = traffickit.rng.index(seed, "persona.synth.review:${origin}", i, pack.reviews.len())
+        let first = capitalize(pack.first_names[fn_i].clone())
+        let last = capitalize(pack.last_names[ln_i].clone())
+        let review = pack.reviews[rv_i].clone()
+        let stars = stars_for_slot(seed, i)
+        let key = synth_key(seed, i)
+        out.push(Persona {
+            id: derive_id(key.clone()),
+            idempotency_key: key,
+            first_name: first,
+            last_name: last,
+            country: pack.country.clone(),
+            language: pack.language.clone(),
+            review: review,
+            stars: stars,
+            status: traffickit.persona.STATUS_DRAFT.clone(),
+            fingerprint_id: "",
+            profile_id: "",
+            proxy_id: "",
+            note: "origin=${origin}",
+            created_at: now,
+            updated_at: now,
+        })
+    }
+    out
+}
+
+test "synth_personas builds 10 multilingual 4-5 star personas across Western EU, American and generic pools" {
+    let batch = traffickit.persona.synth_personas(7, traffickit.persona.SYNTH_DEFAULT_COUNT, 1500)
+    assert batch.len() == 10
+    let has_weu = false
+    let has_us = false
+    let has_gen = false
+    let keys: Vec<str> = []
+    let langs: Vec<str> = []
+    for i in 0..batch.len() {
+        let p = batch[i].clone()
+        assert p.stars == 4 || p.stars == 5
+        assert p.status == "draft"
+        assert !p.first_name.is_empty() && !p.last_name.is_empty() && !p.review.is_empty()
+        assert p.language == traffickit.persona.expected_language(p.country.clone())
+        assert !keys.contains(p.idempotency_key.clone())
+        keys.push(p.idempotency_key.clone())
+        if !langs.contains(p.language.clone()) { langs.push(p.language.clone()) }
+        let origin = traffickit.persona.origin_for_slot(7, i)
+        if origin == "western_eu" { has_weu = true }
+        if origin == "american" { has_us = true }
+        if origin == "generic" { has_gen = true }
+    }
+    assert has_weu && has_us && has_gen
+    assert langs.len() >= 3
+    let replay = traffickit.persona.synth_personas(7, 10, 2500)
+    for i in 0..10 {
+        assert replay[i].idempotency_key == batch[i].idempotency_key
+        assert replay[i].first_name == batch[i].first_name
+        assert replay[i].stars == batch[i].stars
+    }
+}

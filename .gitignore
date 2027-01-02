@@ -12,3 +12,14 @@ traffickit
 data/traffickit.db
 data/traffickit.db-wal
 data/traffickit.db-shm
+data/traffickit.db-journal
+data/traffickit.db.crawl
+data/.traffickit.db.crawl.lock
+data/pool.db
+data/pool.db-wal
+data/pool.db-shm
+data/pool.db-journal
+data/persona.db
+data/persona.db-wal
+data/persona.db-shm
+data/persona.db-journal

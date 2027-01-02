@@ -74,9 +74,12 @@ It is a Blood monorepo laid out like REPOS/CyberGTM (one folder per area, dotted
   performed. The visit note says `(planned, not performed)`.
 - The custom TLS ClientHello and HTTP/2/HPACK encoder in `src/tls` and `src/h2` are not used on
   the wire; blood-browser's own TLS and HTTP/2 are.
-- Default egress is direct (the machine's own IP) unless `--proxy-url` or `--proxy-file` is
-  given. A configured pool never silently falls back to direct: a visit with no compatible,
-  available proxy is skipped and recorded as an error. Proxy rotation happens only between
+- Default egress is direct (the machine's own IP) unless `--proxy-url`, `--proxy-file` or a
+  stored `proxies` pool is given; without the flags crawl pulls the pool stored in the
+  `proxies` table (`env:NAME` references only) so sticky session proxies survive across runs,
+  and `traffickit proxies FILE` stores a pool without sending traffic. A configured pool never
+  silently falls back to direct: a visit with no compatible, available proxy is skipped and
+  recorded as an error. Proxy rotation happens only between
   sessions (a session stays bound to its chosen proxy), and a blocked proxy is cooled down
   rather than replaced mid-session.
 - Proxy credentials are never stored or printed; `proxies.url_ref` keeps only `env:NAME` or

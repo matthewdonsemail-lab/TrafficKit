@@ -1,0 +1,17 @@
+/// Referrer sources and resolved visit referrer metadata for Google search and social referrals
+/// (`tiktok`, `instagram`, `facebook`, `direct`).
+namespace traffickit.referrer
+
+pub const SOURCE_GOOGLE: str = "google"
+pub const SOURCE_TIKTOK: str = "tiktok"
+pub const SOURCE_INSTAGRAM: str = "instagram"
+pub const SOURCE_FACEBOOK: str = "facebook"
+pub const SOURCE_DIRECT: str = "direct"
+
+@derive(std.Json)
+pub struct VisitReferrer {
+    pub source: str = "google",
+    pub referer: str = "",
+    pub query: str = "",
+    pub query_source: str = "none",
+}

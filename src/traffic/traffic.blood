@@ -1,5 +1,6 @@
 /// Build a crawl traffic plan: target pages in random order, one browser profile per visit,
-/// a Google referrer matched to the fingerprint's country, and visits paced over hours.
+/// a Google or social referrer (`tiktok`, `instagram`, `facebook`, `direct`) matched to the
+/// visit's source and country, and visits paced over hours.
 namespace traffickit.traffic
 
 priv fn clean_pages(pages_in: Vec<str>, target: str, host: str) -> Vec<str> {
@@ -33,7 +34,6 @@ priv fn shuffled_pool(pool: Vec<traffickit.fingerprint.Fingerprint>, seed: u64) 
     out
 }
 
-/// Build the plan. Visits are deterministic for (seed, store, pages, start, window_secs).
 priv fn query_override(queries: Vec<traffickit.crawl.PageQuery>, page: str) -> Option<traffickit.crawl.PageQuery> {
     for q in queries {
         if q.url == page && !q.query.is_empty() { return .Some(q.clone()) }
@@ -41,16 +41,20 @@ priv fn query_override(queries: Vec<traffickit.crawl.PageQuery>, page: str) -> O
     .None
 }
 
-pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint.FingerprintStore,
-                  scope: traffickit.fingerprint.Scope, count: u64, start: i64, window_secs: u64,
-                  seed: u64, now: i64, queries: Vec<traffickit.crawl.PageQuery>) -> traffickit.traffic.Plan {
+/// Build a traffic plan across the caller's allowed visit `sources` (`google`, `tiktok`,
+/// `instagram`, `facebook`, `direct`).
+pub fn build_plan_with_sources(target: str, pages_in: Vec<str>, store: traffickit.fingerprint.FingerprintStore,
+                               scope: traffickit.fingerprint.Scope, count: u64, start: i64, window_secs: u64,
+                               seed: u64, now: i64, queries: Vec<traffickit.crawl.PageQuery>,
+                               sources: Vec<str>) -> traffickit.traffic.Plan {
     let host = traffickit.crawl.host_of(target.clone())
     let pages = clean_pages(pages_in, target.clone(), host.clone())
     let empty: Vec<traffickit.traffic.Visit> = []
     let no_profiles: Vec<traffickit.profile.UserAgentProfile> = []
     let plan_id = "plan-${seed}-${now}"
     let pool = shuffled_pool(traffickit.fingerprint.filter(store, scope.clone()), seed)
-    if pool.is_empty() || pages.is_empty() || count == 0 {
+    let active_sources: Vec<str> = if sources.is_empty() { [traffickit.referrer.SOURCE_GOOGLE.clone()] } else { sources }
+    if pool.is_empty() || pages.is_empty() || count == 0 || traffickit.referrer.pick_source(active_sources.clone(), seed, 0).is_none() {
         return traffickit.traffic.Plan {
             id: plan_id, target: target.clone(), host: host, generated_at: now, start: start, window_secs: window_secs,
             seed: seed, country: scope.country.clone(), browser: scope.browser.clone(), visits: empty, profiles: no_profiles,
@@ -67,15 +71,22 @@ pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint
         let uap = traffickit.profile.derive(fp.clone(), seed + i * 104729)
         profiles.push(uap.clone())
         let chosen = query_override(queries.clone(), page.clone())
-        let query = match chosen.clone() {
+        let raw_query = match chosen.clone() {
             .Some(q) => q.query.clone(),
             .None => traffickit.referrer.keyword(page.clone(), seed + i),
         }
-        let query_source = match chosen {
+        let raw_qsource = match chosen {
             .Some(q) => if q.source.is_empty() { "owner_file".clone() } else { q.source.clone() },
             .None => "path".clone(),
         }
-        let referer = traffickit.referrer.search_url(fp.country.clone(), query.clone(), seed + i)
+        let picked_src = traffickit.referrer.pick_source(active_sources.clone(), seed, i) ?? traffickit.referrer.SOURCE_GOOGLE.clone()
+        let built_ref = traffickit.referrer.referer_for_source(picked_src, fp.country.clone(), raw_query, raw_qsource, fp.device.clone(), seed + i)
+            ?? traffickit.referrer.VisitReferrer {
+                source: traffickit.referrer.SOURCE_GOOGLE.clone(),
+                referer: traffickit.referrer.search_url(fp.country.clone(), traffickit.referrer.keyword(page.clone(), seed + i), seed + i),
+                query: traffickit.referrer.keyword(page.clone(), seed + i),
+                query_source: "path",
+            }
         let landing = traffickit.referrer.organic_landing(page.clone(), seed + i)
         let visitor_hex = std.enc.hex_str(traffickit.rng.bytes(seed, "traffic.visitor", i))
         let short_v = visitor_hex[0..12].clone()
@@ -91,10 +102,10 @@ pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint
             visitor: visitor,
             page: page,
             landing: landing,
-            referer: referer,
-            query: query,
-            query_source: query_source,
-            source: "google",
+            referer: built_ref.referer,
+            query: built_ref.query,
+            query_source: built_ref.query_source,
+            source: built_ref.source,
             fingerprint_id: fp.id.clone(),
             profile_id: uap.id.clone(),
             browser: fp.browser.clone(),
@@ -123,6 +134,13 @@ pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint
         id: plan_id, target: target.clone(), host: host, generated_at: now, start: start, window_secs: window_secs,
         seed: seed, country: scope.country.clone(), browser: scope.browser.clone(), visits: visits, profiles: profiles,
     }
+}
+
+/// Build a default Google-source plan. Visits are deterministic for (seed, store, pages, start, window_secs).
+pub fn build_plan(target: str, pages_in: Vec<str>, store: traffickit.fingerprint.FingerprintStore,
+                  scope: traffickit.fingerprint.Scope, count: u64, start: i64, window_secs: u64,
+                  seed: u64, now: i64, queries: Vec<traffickit.crawl.PageQuery>) -> traffickit.traffic.Plan {
+    build_plan_with_sources(target, pages_in, store, scope, count, start, window_secs, seed, now, queries, [traffickit.referrer.SOURCE_GOOGLE.clone()])
 }
 
 priv fn bump(mut rows: Vec<traffickit.fingerprint.CountRow>, key: str) {
@@ -217,6 +235,29 @@ test "a plan visits every page, varies profiles and marks Google as the source" 
     }
 }
 
+test "a mixed-source plan rotates across google, tiktok, instagram and facebook referrers" {
+    let store = traffickit.fingerprint.synth(4, 24, 1000)
+    let pages: Vec<str> = ["https://example.com/", "https://example.com/pricing"]
+    let sources = traffickit.referrer.parse_sources("google,tiktok,instagram,facebook")
+    let plan = traffickit.traffic.build_plan_with_sources("https://example.com", pages, store,
+        traffickit.fingerprint.Scope { country: "", browser: "", device: "" }, 12, 1_800_000_000, 3600, 5, 1000, [], sources)
+    assert plan.visits.len() == 12
+    let seen_sources: Vec<str> = []
+    for v in plan.visits {
+        if !seen_sources.contains(v.source.clone()) { seen_sources.push(v.source.clone()) }
+        if v.source == "tiktok" {
+            assert v.referer == "https://www.tiktok.com/" && v.query.is_empty()
+        } else if v.source == "instagram" {
+            assert (v.referer == "https://l.instagram.com/" || v.referer == "https://www.instagram.com/") && v.query.is_empty()
+        } else if v.source == "facebook" {
+            assert (v.referer == "https://l.facebook.com/" || v.referer == "https://m.facebook.com/") && v.query.is_empty()
+        } else {
+            assert v.source == "google" && v.referer.contains("/search?q=") && !v.query.is_empty()
+        }
+    }
+    assert seen_sources.len() == 4
+}
+
 test "a crawl resolves each visit's stored profile instead of deriving one from the loop index" {
     let store = traffickit.fingerprint.synth(4, 24, 1000)
     let pages: Vec<str> = ["https://example.com/", "https://example.com/pricing"]
@@ -233,7 +274,6 @@ test "a crawl resolves each visit's stored profile instead of deriving one from 
         let fp = traffickit.fingerprint.by_id(store.clone(), v.fingerprint_id.clone()) ?? store.fingerprints[0].clone()
         if traffickit.profile.derive(fp, i).id != v.profile_id { mismatched += 1 }
     }
-    // The old crawl re-derived with only the loop index; most visits got the wrong profile.
     assert mismatched > 0
     assert traffickit.traffic.profile_for(plan, "uap-not-in-plan").is_none()
 }

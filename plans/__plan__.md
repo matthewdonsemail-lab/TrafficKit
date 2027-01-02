@@ -6,7 +6,8 @@ What the modelled rules must hold. The research counterpart is
 ## Modules
 
 - [src](src/__plan__.md): Blood source modules: HPACK `:path` encoding, live HTTP/2 GET,
-  crawl/robots/query planning, and session/cookie storage.
+  crawl and robots planning, tag check verdicts, SQLite session storage, filler persona
+  synthesis, and varied social and search referrers.
 
 ## Shared references
 

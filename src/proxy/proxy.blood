@@ -6,7 +6,7 @@ namespace traffickit.proxy
 /// True for an HTTP(S) or SOCKS5 proxy URL with a host and a port.
 pub fn valid_url(raw: str) -> bool {
     let parsed = std.url.parse(raw.clone()) catch { std.Malformed { .. } => return false }
-    if parsed.scheme != "http" && parsed.scheme != "https" && parsed.scheme != "socks5" && parsed.scheme != "socks5h" {
+    if parsed.scheme != "http" && parsed.scheme != "https" && parsed.scheme != "socks5" {
         return false
     }
     if parsed.host.is_empty() {
@@ -63,6 +63,9 @@ priv fn parse_one(line: str, line_no: u64, index: u64) -> Option<ProxyEntry>
         fail Error.Malformed { line: line_no, message: "proxy URL cannot be empty" }
     }
     let url = resolve_ref(raw_url.clone(), line_no)?
+    if url.contains("{sticky}") && sticky.is_empty() {
+        fail Error.Malformed { line: line_no, message: "{sticky} placeholder needs a sticky_key on the entry" }
+    }
     let sample = url.replace("{session}", "session").replace("{sticky}", "sticky")
     if !valid_url(sample) {
         fail Error.Malformed { line: line_no, message: "proxy URL must be http(s) or socks5 with a host and port" }
@@ -160,7 +163,8 @@ pub fn available(entry: ProxyEntry, now: i64) -> bool {
 
 /// True when the entry's declared country fits the visit's country.
 pub fn country_matches(entry: ProxyEntry, country: str) -> bool {
-    entry.country.is_empty() || country.is_empty() || entry.country == country
+    if entry.country.is_empty() || country.is_empty() { return true }
+    std.text.ascii_upper_str(entry.country.clone()) == std.text.ascii_upper_str(country.clone())
 }
 
 /// Deterministically pick one available, country-compatible proxy for a session.
@@ -174,6 +178,48 @@ pub fn select(pool: Vec<ProxyEntry>, session_id: str, country: str, now: i64) ->
     if choices.is_empty() { return .None }
     let idx = traffickit.rng.index(0, "proxy.assign:${session_id}", 0, choices.len())
     .Some(choices[idx].clone())
+}
+
+/// Build the runtime pool from stored proxy rows. Only `env:NAME` references can resolve their
+/// URL without the pool file; rows with any other reference are skipped and counted in the
+/// return value's second field so the caller can say which labels stay unusable.
+pub fn pool_from_rows(rows: Vec<traffickit.store.ProxyRow>) -> (Vec<ProxyEntry>, Vec<str>)
+    needs { std.sys.Env } fails { Error } {
+    let out: Vec<ProxyEntry> = []
+    let skipped: Vec<str> = []
+    for r in rows {
+        if !r.url_ref.starts_with("env:") {
+            skipped.push(r.label.clone())
+            continue
+        }
+        let name = r.url_ref[4..].trim().clone()
+        if name.is_empty() {
+            skipped.push(r.label.clone())
+            continue
+        }
+        let value = match std.sys.Env.var(name.clone()) {
+            .Some(v) => v.trim().clone(),
+            .None => fail Error.MissingEnv { name: name.clone() },
+        }
+        if value.contains("{sticky}") && r.sticky_key.is_empty() {
+            fail Error.Malformed { line: 0, message: "stored proxy ${r.id} uses {sticky} without a sticky_key" }
+        }
+        if !valid_url(value.clone()) {
+            fail Error.Malformed { line: 0, message: "stored proxy ${r.id} URL is not http(s) or socks5 with a host and port" }
+        }
+        out.push(ProxyEntry {
+            id: r.id.clone(),
+            label: r.label.clone(),
+            url: value.clone(),
+            url_ref: r.url_ref.clone(),
+            country: r.country.clone(),
+            sticky_key: r.sticky_key.clone(),
+            state: r.state.clone(),
+            last_used_at: r.last_used_at,
+            blocked_until: r.blocked_until,
+        })
+    }
+    (out, skipped)
 }
 
 /// Find a specific proxy by id in the runtime pool.
@@ -248,6 +294,15 @@ test "malformed proxy entries and missing env refs fail clearly" {
             Error.NoCompatible { country } => country,
         }
         assert missing == "TK_MISSING_PX"
+        let sticky = try { parse_pool("x|http://127.0.0.1:8001/{sticky}|VN\n")?; "" } catch {
+            Error.Malformed { line, message } => "${line}:${message}",
+            Error.MissingEnv { name } => name,
+            Error.NoCompatible { country } => country,
+        }
+        assert sticky.starts_with("1:")
+        let with_key = parse_pool("x|http://127.0.0.1:8001/{sticky}|VN|sk-9\n")?
+        assert with_key.len() == 1
+        assert url_for(with_key[0].clone(), "s-1").contains("sk-9")
     }
 }
 
@@ -261,6 +316,8 @@ test "selection matches country, skips cooldowns and is deterministic" {
     let again = select(pool.clone(), "sess-a", "VN", 100) ?? ProxyEntry {}
     assert first.id == again.id
     assert first.country == "VN"
+    let lower = select(pool.clone(), "sess-a", "vn", 100) ?? ProxyEntry {}
+    assert lower.id == first.id
     let none = select(pool.clone(), "sess-a", "JP", 100)
     assert none is .None
     let cooled = pool.clone()
@@ -278,6 +335,135 @@ test "credentials are redacted from URLs and error text" {
     let scrubbed = scrub("connect to ${url} failed for alice:secret", url.clone())
     assert !scrubbed.contains("secret") && !scrubbed.contains("alice:secret")
     assert scrubbed.contains("127.0.0.1:8080")
+}
+
+test "stored rows build a pool from env refs and skip rows without one" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("TK_ROW_PX", "socks5://127.0.0.1:1080")
+        let rows: Vec<traffickit.store.ProxyRow> = [
+            traffickit.store.ProxyRow { id: "vn-a", label: "vn-a", url_ref: "env:TK_ROW_PX", country: "vn", sticky_key: "s-1", state: "rate_limited", last_used_at: 7, blocked_until: 500 },
+            traffickit.store.ProxyRow { id: "old-a", label: "old-a", url_ref: "runtime:old-a", country: "", sticky_key: "", state: "active", last_used_at: 0, blocked_until: 0 },
+        ]
+        let (pool, skipped) = traffickit.proxy.pool_from_rows(rows.clone())?
+        assert pool.len() == 1
+        assert pool[0].id == "vn-a" && pool[0].url == "socks5://127.0.0.1:1080"
+        assert pool[0].url_ref == "env:TK_ROW_PX" && pool[0].country == "vn"
+        assert pool[0].sticky_key == "s-1" && pool[0].state == "rate_limited"
+        assert pool[0].blocked_until == 500 && pool[0].last_used_at == 7
+        assert skipped.len() == 1 && skipped[0] == "old-a"
+        assert !traffickit.proxy.available(pool[0].clone(), 100)
+        let missing: u64 = try { traffickit.proxy.pool_from_rows([traffickit.store.ProxyRow { id: "x", label: "x", url_ref: "env:TK_ROW_MISSING", country: "", sticky_key: "", state: "active", last_used_at: 0, blocked_until: 0 }])?; 0 } catch {
+            traffickit.proxy.Error.MissingEnv { name } => 1,
+            _ => 2,
+        }
+        assert missing == 1
+    }
+}
+
+priv fn tc_field(user: str, name: str) -> str {
+    let at = user.find(name) ?? std.u64.MAX
+    if at == std.u64.MAX { return "" }
+    let from = at + name.len()
+    let rest = user[from..].clone()
+    let cut = rest.find("-") ?? rest.len()
+    rest[0..cut].clone()
+}
+
+/// Convert one 2Captcha-style proxy export line into a pool entry. Recognised shapes:
+/// `scheme://user:pass@host:port` (the dashboard URL), `host:port:user:pass` (vendor style) and
+/// `ip:port` (whitelist, no auth). The username's `region-<cc>` tag becomes the country.
+priv fn tc_entry(line: str, line_no: u64) -> Option<ProxyEntry> fails { Error } {
+    let trimmed = line.trim().clone()
+    if trimmed.is_empty() || trimmed.starts_with("#") { return .None }
+    let url = "".clone()
+    let user = "".clone()
+    if trimmed.contains("://") {
+        let at = trimmed.find("://") ?? 0
+        let scheme = trimmed[0..at].clone()
+        let rest = trimmed[(at + 3)..].clone()
+        let auth_end = rest.find("@") ?? std.u64.MAX
+        let hostport = if auth_end == std.u64.MAX { rest.clone() } else { rest[(auth_end + 1)..].clone() }
+        if auth_end != std.u64.MAX {
+            let userinfo = rest[0..auth_end].clone()
+            let uat = userinfo.find(":") ?? std.u64.MAX
+            user = if uat == std.u64.MAX { userinfo.clone() } else { userinfo[0..uat].clone() }
+        }
+        url = "${scheme}://${hostport}".clone()
+        if auth_end != std.u64.MAX {
+            url = "${scheme}://${rest[0..auth_end].clone()}@${hostport}".clone()
+        }
+    } else {
+        let parts = std.text.split(trimmed.clone(), ":")
+        if parts.len() == 4 {
+            url = "http://${parts[2]}:${parts[3]}@${parts[0]}:${parts[1]}".clone()
+            user = parts[2].clone()
+        } else if parts.len() == 2 {
+            url = "http://${parts[0]}:${parts[1]}".clone()
+        } else {
+            fail Error.Malformed { line: line_no, message: "not a proxy URL, host:port:user:pass or ip:port line" }
+        }
+    }
+    if !valid_url(url.clone()) {
+        fail Error.Malformed { line: line_no, message: "proxy URL must be http(s) or socks5 with a host and port" }
+    }
+    let country = std.text.ascii_upper_str(tc_field(user.clone(), "region-"))
+    let city = tc_field(user.clone(), "city-")
+    let label = if city.is_empty() { host_label(url.clone()) } else { "tc-${city}" }
+    .Some(ProxyEntry {
+        id: label.clone(),
+        label: label.clone(),
+        url: url.clone(),
+        url_ref: "runtime:${label}".clone(),
+        country: country,
+        sticky_key: "",
+        state: "active",
+        last_used_at: 0,
+        blocked_until: 0,
+    })
+}
+
+priv fn host_label(url: str) -> str {
+    let at = url.find("://") ?? std.u64.MAX
+    if at == std.u64.MAX { return "tc-px".clone() }
+    let rest = url[(at + 3)..].clone()
+    let auth_end = rest.find("@") ?? std.u64.MAX
+    let hostport = if auth_end == std.u64.MAX { rest.clone() } else { rest[(auth_end + 1)..].clone() }
+    let slash = hostport.find("/") ?? hostport.len()
+    let host = hostport[0..slash].clone()
+    let colon = host.find(":") ?? host.len()
+    let name = host[0..colon].clone()
+    if name.is_empty() { "tc-px".clone() } else { name.clone() }
+}
+
+/// Convert a 2Captcha proxy export (one proxy per line) into pool entries. The dashboard URL,
+/// vendor-style `host:port:user:pass` and whitelist `ip:port` lines are all read.
+pub fn import_2captcha(text: str) -> Vec<ProxyEntry> needs { std.sys.Env } fails { Error } {
+    let out: Vec<ProxyEntry> = []
+    let line_no: u64 = 0
+    for line in std.text.split(text.clone(), "\n") {
+        line_no += 1
+        match tc_entry(line, line_no)? {
+            .Some(entry) => append_unique(mut out, entry.clone()),
+            .None => (),
+        }
+    }
+    out
+}
+
+test "a 2captcha export converts to pool entries with country tags" {
+    provide { std.sys.Env.Test } {
+    let text = "# dash\nhttp://alice-zone-custom-region-ie-st-connacht-city-galway-session-9f2k1-sessTime-120:secret@eu.proxy.2captcha.com:2334\nsocks5://bob-zone-custom-region-vn-city-hanoi-session-x1-sessTime-30:hunter2@ap.proxy.2captcha.com:2333\neu.proxy.2captcha.com:2334:ACCOUNTNAME:PASSWORD\n192.0.2.103:24008\n"
+    let pool = traffickit.proxy.import_2captcha(text)?
+    assert pool.len() == 4
+    assert pool[0].country == "IE" && pool[0].label == "tc-galway"
+    assert pool[0].url.starts_with("http://alice-zone") && pool[0].url.contains("secret@eu.proxy.2captcha.com:2334")
+    assert pool[1].country == "VN" && pool[1].url.starts_with("socks5://bob-zone")
+    assert pool[2].url == "http://ACCOUNTNAME:PASSWORD@eu.proxy.2captcha.com:2334"
+    assert pool[3].url == "http://192.0.2.103:24008" && pool[3].country.is_empty()
+    let ie_only: Vec<traffickit.proxy.ProxyEntry> = [pool[0].clone()]
+    let pick = traffickit.proxy.select(ie_only.clone(), "s-1", "ie", 0) ?? traffickit.proxy.ProxyEntry {}
+    assert pick.id == pool[0].id
+    }
 }
 
 /// A loopback fixture: the chosen proxy address from a parsed pool is really dialled, and an
@@ -298,13 +484,15 @@ test "a selected proxy carries an HTTP request over loopback" {
         defer std.sys.Net.close_quiet(move client)
         let server = std.sys.Net.accept(listener)?
         defer std.sys.Net.close_quiet(move server)
-        let request = "GET http://example.test/landing HTTP/1.1\r\nHost: example.test\r\n\r\n"
+        let request = "GET http://example.test/landing HTTP/1.1\r\nHost: example.test\r\nCookie: sess=1\r\nReferer: https://www.google.com/\r\n\r\n"
         let _ = std.sys.Net.send(client, std.bytes.of_str(request.clone()))?
         let inbox = std.bytes.Bytes.with_capacity(2048)
         let n = std.sys.Net.recv(server, mut inbox)?
         let seen = std.text.from_utf8_lossy(std.bytes.Bytes.view_range(inbox, 0, n))
         assert seen.contains("GET http://example.test/landing HTTP/1.1")
         assert seen.contains("Host: example.test")
+        assert seen.contains("Cookie: sess=1")
+        assert seen.contains("Referer: https://www.google.com/")
         let reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
         let _ = std.sys.Net.send(server, std.bytes.of_str(reply))?
         let back = std.bytes.Bytes.with_capacity(512)

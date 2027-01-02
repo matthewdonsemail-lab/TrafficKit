@@ -6,3 +6,5 @@ pub const APP_VERSION: str = "0.1.0"
 pub const DEFAULT_HOURS: u64 = 24
 pub const DEFAULT_VISITS: u64 = 60
 pub const SHOW_VISITS: u64 = 10
+/// Said when another program kept the database for longer than a command waits.
+pub const DB_BUSY: str = "the database is in use by another program; close it there, or try again in a moment"

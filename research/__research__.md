@@ -5,7 +5,8 @@ Evidence and limits for the plans. Counterpart: [plans/__plan__.md](../plans/__p
 ## Modules
 
 - [src](src/__research__.md): evidence for the Blood source modules: HPACK `:path`, live
-  HTTP/2 GET, crawl/robots/query planning, and session/cookie storage.
+  HTTP/2 GET, crawl and robots planning, tag check verdicts, SQLite session storage, filler
+  persona synthesis, and varied social and search referrers.
 
 ## Shared references
 

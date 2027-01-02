@@ -16,14 +16,18 @@ visits.
 
 It uses **Blood only**: the dependency list is Blood's own `http` and `sql` / `sql.sqlite`
 packages; `vendors/curl_cffi` and `vendors/browserforge` are reference clones whose browser
-targets and header rules the Blood code mirrors. State lives in the SQLite file
-`data/traffickit.db`, read and written through `sql.Row` Blood structs (`src/store`).
+targets and header rules the Blood code mirrors. State lives in three split SQLite stores backed
+by `schema.yaml`: `data/pool.db` (fingerprints, derived UAP profiles, proxies, and idempotent
+`pool_claims`), `data/persona.db` (personas, 1–5 star reviews, and `draft | success | failed | error`
+statuses linked to `data/pool.db` by `idempotency_key`), and `data/traffickit.db` (plans, pages,
+referrers, visits, sessions, cookies, events, and runs), read and written through `sql.Row` Blood
+structs (`src/store`).
 
 ## Current status
 
 - Blood-only monorepo on Blood 0.0.26; `blood test --engine vm` passes 50 of 52 tests (2 need native host effects).
 - Fingerprint store, plan builder, live crawl in blood-browser with page JavaScript running, session and cookie storage, and PDD plans are in place.
-- Proxy pools: `crawl --proxy-url URL` or `--proxy-file FILE` assigns one deterministic, country-matched sticky proxy per session, checks exit geo through that proxy, stores only `url_ref` metadata (never credentials), and cools a proxy down on 403/429 or proxy transport errors. Without a proxy configured the crawl stays direct.
+- Proxy pools: `crawl --proxy-url URL` or `--proxy-file FILE` assigns one deterministic, country-matched sticky proxy per session, checks exit geo through that proxy, stores only `url_ref` metadata (never credentials), and cools a proxy down on 403/429 or proxy transport errors. Without either flag crawl pulls the pool stored in the `proxies` table (`env:NAME` references only) so sessions keep their sticky proxy across runs; `traffickit proxies FILE` stores a pool without sending traffic. With nothing stored the crawl stays direct. `traffickit proxies-import FILE --provider 2captcha --out pool.txt` converts a provider export (dashboard URLs, vendor-style `host:port:user:pass` or whitelist `ip:port` lines) into a pool file, tagging the country from 2Captcha's `region-<cc>` username part; credentials go to the pool file only, never to stdout.
 - Open items: HPACK wire proof (issue #1), proxy CONNECT support in TrafficKit's own Blood HTTP/2 client (crawl delegates proxying to blood-browser), and a public ClientHello hook.
 - Target-site references and live-run data were removed; `data/traffickit.db` is now ignored and the workflow commits only fingerprint data.
 - History was rewritten to remove the old database and target-site data. To publish, re-add the remote and force-push.
@@ -106,7 +110,8 @@ flowchart LR
 | Area | Blood module | What it does |
 |---|---|---|
 | Fingerprints | `src/fingerprint` | curl_cffi-derived templates, 16-country table, `synth`, `decode_store`/`encode_store` (JSON import/export), `filter`, `count_by`, `merged`, `pick` |
-| Store | `src/store` | SQLite store (`data/traffickit.db`) via `sql.Row` Blood structs: tables `fingerprints`, `profiles`, `plans`, `pages`, `referrers`, `visits`, `sessions`, `cookies`, `session_events`, `proxies`, `runs`; save/load fingerprints and plans, proxy metadata/cooldowns, mark visits, record runs |
+| Store | `src/store` | Three split SQLite stores via `sql.Row` Blood structs: `data/pool.db` (`fingerprints`, `profiles`, `proxies`, `pool_claims`, `pool_runs`), `data/persona.db` (`personas`), and `data/traffickit.db` (`plans`, `pages`, `referrers`, `visits`, `sessions`, `cookies`, `session_events`, `runs`) |
+| Persona | `src/persona` | Persona validation (`first_name`, `last_name`, `country`, `language`, `review`, `stars` 1–5, `status` in `draft \| success \| failed \| error`) and deterministic keyed-BLAKE3 `idempotency_key` linking `data/persona.db` to `data/pool.db` |
 | Proxy | `src/proxy` | Proxy-file parsing (`label|url|country|sticky_key`), `env:NAME` URL refs, `{session}`/`{sticky}` placeholders, validation, deterministic country-matched selection, cooldown filtering and credential redaction |
 | UAP | `src/profile` | Derives per-visitor variation: screen, memory, threads, canvas noise, WebGL, dwell, scroll, session length, bounce |
 | TLS | `src/tls` | Browser TLS profiles (chrome154, chrome152_macos, chrome131_android, edge101, safari270, safari270_ios, firefox160), ClientHello builder, JA3 and JA4-style digests |
@@ -170,8 +175,20 @@ wrapper finds them, the same way CyberGTM's does:
 # proxy pool: one URL, or a file of label|url|country|sticky_key lines
 .\traffickit.exe crawl latest --proxy-url "env:TK_PROXY" --limit 5
 .\traffickit.exe crawl latest --proxy-file data/proxies.txt --limit 5
-# inspect stored proxy labels, countries and cooldowns (no URLs or credentials shown)
+# inspect stored proxy labels, countries and cooldowns in data/pool.db (no URLs or credentials shown)
 .\traffickit.exe proxies
+
+# synthesize 10 multilingual 4-5 star filler personas (Western EU, American, generic) into data/persona.db and claim pool.db identities
+.\traffickit.exe personas --synth --seed 1 --count 10 --claim
+
+# idempotently add a custom persona + 1-5 star review to data/persona.db and claim a pool.db identity
+.\traffickit.exe persona-add --first-name Amelia --last-name Clarke --country GB --language en-GB --review "Fast setup and clear docs." --stars 5 --status draft --idempotency-key review-gb-01 --claim
+.\traffickit.exe persona-claim review-gb-01
+.\traffickit.exe persona-status review-gb-01 --status success --note "published"
+.\traffickit.exe personas --country GB
+
+# build a plan mixing Google, TikTok, Instagram and Facebook referrers
+.\traffickit.exe plan https://example.com --sitemap data/sitemap.example.xml --sources google,tiktok,instagram,facebook --count 18 --hours 6 --seed 3
 .\traffickit.exe visit https://becomeafish.com/   # one real visit, shown in Analytics as traffickit / test
 .\traffickit.exe tags https://cyber.cheatingkit.com/   # exits 0 only when every tag the page asked for started
 # or by plan id, e.g. plan-3-1798624529
