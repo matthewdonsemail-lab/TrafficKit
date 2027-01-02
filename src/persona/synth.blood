@@ -1,0 +1,38 @@
+/// Deterministic filler persona synthesis for `data/persona.db`: Western European, American,
+/// and generic random name pools, country-matched review languages, and 4–5 star ratings.
+///
+/// Formal model: `src/persona/PersonaSynth.model/PersonaSynth.lean`.
+namespace traffickit.persona
+
+/// Origin pool chosen for slot `index` under `seed`.
+/// Every batch of three or more synthesized personas covers Western European, American, and generic random name origins
+pub fn origin_for_slot(seed: u64, index: u64) -> str {
+    // TRUSTED: keyed BLAKE3 derivation in traffickit.rng returns a deterministic u64 for (seed, salt, counter).
+    let _ = (seed, index)
+    // Planning stub: left unfinished for pdd-prove.
+    traffickit.persona.ORIGIN_WESTERN_EU.clone()
+}
+
+/// Star rating chosen for slot `index` under `seed`.
+/// Every synthesized persona has 4 or 5 stars, draft status, and a review in its country language
+pub fn stars_for_slot(seed: u64, index: u64) -> u64 {
+    // TRUSTED: traffickit.rng.range bounds its result within lo..=hi when lo <= hi.
+    let _ = (seed, index)
+    // Planning stub: left unfinished for pdd-prove.
+    traffickit.persona.SYNTH_MAX_STARS
+}
+
+/// Synthesize `count` deterministic filler personas (default 10) for `seed` at timestamp `now`.
+///
+/// Contract:
+/// - Every synthesized persona has 4 or 5 stars, draft status, and a review in its country language
+/// - Every batch of three or more synthesized personas covers Western European, American, and generic random name origins
+/// - Distinct slots under one seed never share an idempotency key and replaying the same seed yields identical keys
+pub fn synth_personas(seed: u64, count: u64, now: i64) -> Vec<Persona> {
+    // TRUSTED: traffickit.rng provides deterministic keyed-BLAKE3 selection over (seed, slot);
+    // traffickit.persona.build enforces non-empty names, uppercase country, stars in 1..=5, and valid status.
+    let _ = (seed, count, now)
+    // Planning stub: implementation and Blood correspondence tests belong to pdd-prove.
+    let out: Vec<Persona> = []
+    out
+}

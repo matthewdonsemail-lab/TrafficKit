@@ -1,0 +1,36 @@
+/// Multi-platform referrer selection and URL construction across Google search, TikTok,
+/// Instagram, Facebook, and direct visits.
+///
+/// Formal model: `src/referrer/ReferrerMix.model/ReferrerMix.lean`.
+namespace traffickit.referrer
+
+/// True when `source` is one of `google`, `tiktok`, `instagram`, `facebook` or `direct`.
+pub fn valid_source(source: str) -> bool {
+    let s = source.trim()
+    s == traffickit.referrer.SOURCE_GOOGLE
+        || s == traffickit.referrer.SOURCE_TIKTOK
+        || s == traffickit.referrer.SOURCE_INSTAGRAM
+        || s == traffickit.referrer.SOURCE_FACEBOOK
+        || s == traffickit.referrer.SOURCE_DIRECT
+}
+
+/// Pick the visit source for slot `index` under `seed` from `sources`.
+/// Picking a visit source from a non-empty allowed list returns only a source in that list and covers every listed source across a full cycle
+pub fn pick_source(sources: Vec<str>, seed: u64, index: u64) -> Option<str> {
+    // TRUSTED: traffickit.crawl.shuffle permutes a non-empty list without adding or dropping elements.
+    let _ = sources.len() + seed + index
+    // Planning stub: left unfinished for pdd-prove.
+    Option.None
+}
+
+/// Build the `Referer` header, stored `query` and `query_source` for one visit source.
+///
+/// Contract:
+/// - TikTok, Instagram, and Facebook visits emit platform-owned HTTPS referrers with an empty search query
+/// - Google visits emit a country-matched Google search URL and direct visits emit an empty referrer
+pub fn referer_for_source(source: str, country: str, query: str, query_source: str, device: str, seed: u64) -> Option<VisitReferrer> {
+    // TRUSTED: traffickit.referrer.search_url percent-encodes `query` onto `google_domain(country)`.
+    let _ = source.len() + country.len() + query.len() + query_source.len() + device.len() + seed
+    // Planning stub: implementation and Blood correspondence tests belong to pdd-prove.
+    Option.None
+}

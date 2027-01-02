@@ -27,7 +27,7 @@ enums:
   fingerprint_state: [fresh, stale, retired]
   plan_state: [planned, running, done, stopped]
   visit_state: [planned, sent, ok, failed, skipped, blocked, http_error, error]
-  visit_source: [google, direct]
+  visit_source: [google, tiktok, instagram, facebook, direct]
   run_state: [queued, running, done, failed, blocked]
   persona_status: [draft, success, failed, error]
   claim_state: [claimed, released]
