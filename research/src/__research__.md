@@ -9,3 +9,5 @@
 - [crawl](crawl/__research__.md): evidence for robots filtering and page-metadata queries.
 - [tags](tags/__research__.md): evidence and limits for the tag check verdict.
 - [store](store/__research__.md): evidence for session and cookie persistence.
+- [persona](persona/__research__.md): evidence and proof strategy for filler persona synthesis.
+- [referrer](referrer/__research__.md): evidence and proof strategy for varied social and search referrers.
